@@ -221,12 +221,25 @@ true multi-item queue was never needed. Written by
 `advanced-station-engine.js`'s `startLcmsSpectraRequest()` (called from
 `startAnalysis()` when `selectedInstrument === "LCMS spectra"`), then by
 `roulette-engine.js` (RouletteWench's `submitRouletteResult()`), then
-deleted by `roulette-engine.js`'s `resolveRequest()` once that spin's
-spectra (if any) have been generated and uploaded.
+claimed (`status` -> "generating") and deleted by `roulette-engine.js`'s
+`resolveRequest()`/`claimRequest()` once that spin's spectra (if any) have
+been generated and uploaded.
 
 Fields (all set once at creation by startLcmsSpectraRequest, except the
 roulette-result fields below, null until RouletteWench submits):
-- status: "pending" | "resolved_pending_upload"
+- status: "pending" | "resolved_pending_upload" | "generating"
+    // "generating" is a short-lived claim, not a steady state — see
+    // claimRequest()'s docstring. With ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS
+    // at 0, "resolved_pending_upload" reads as immediately due to ANY page
+    // that calls catchUpRoulette() (the WhiteWhale dashboard tab, a reload
+    // of RouletteWench's own page, a second device), not just the one that
+    // submitted — claimRequest() runs the "resolved_pending_upload" ->
+    // "generating" transition inside a Firestore transaction so only the
+    // first caller actually proceeds to call whale_generate_lcms_spectra;
+    // every other caller's transaction sees the already-changed status and
+    // no-ops. Without this, two callers could independently generate and
+    // upload a full, differently-randomized set of spectra under the same
+    // filenames (the exact bug this was added to fix).
 - stationId, stationLabel, filtrationNumber, depthM, xM, yM, volumeL, sizeBins: [ <sizeBin id>, ... ]
     // same shape/meaning as the matching fields in advancedStation/state at request time
 - workup: "Peptides" | "Lipids"

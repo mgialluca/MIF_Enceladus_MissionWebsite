@@ -18,7 +18,7 @@
 
 import { db } from "../../firebase-init.js";
 import {
-  doc, getDoc, setDoc, deleteDoc, onSnapshot
+  doc, getDoc, setDoc, deleteDoc, onSnapshot, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 
 import { TETHER_CONFIG } from "./config.js";
@@ -89,9 +89,38 @@ export async function submitRouletteResult(color, number) {
   scheduleResolve(now + delayMs);
 }
 
+/**
+ * Atomically claims the pending request (status "resolved_pending_upload"
+ * -> "generating") so at most one caller ever proceeds to actually generate
+ * spectra, no matter how many pages/tabs independently decide it's due —
+ * with ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS currently 0, the doc sits in
+ * "resolved_pending_upload" for the whole generate+upload fetch (a second or
+ * more, not an instant), and any second page's catchUpRoulette() (the
+ * WhiteWhale dashboard tab, a reload of this same page, a second device)
+ * sees the same "already due" state during that window. A plain getDoc()+
+ * status check let two such callers both pass the check before either wrote
+ * back, each independently calling generate_n_spectra and uploading a full
+ * set of (different, since each draws its own random spectra) files under
+ * the same filenames. Returns the claimed request's data, or null if
+ * another caller already claimed (or completed/deleted) it first.
+ */
+async function claimRequest() {
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(requestRef());
+      if (!snap.exists() || snap.data().status !== "resolved_pending_upload") return null;
+      tx.update(requestRef(), { status: "generating", lastUpdated: Date.now() });
+      return snap.data();
+    });
+  } catch (err) {
+    console.error("Failed to claim LCMS spectra request", err);
+    return null;
+  }
+}
+
 async function resolveRequest() {
-  const request = await getPendingRouletteRequest();
-  if (!request || request.status !== "resolved_pending_upload") return;
+  const request = await claimRequest();
+  if (!request) return;
 
   let filenames = [];
   let uploadFailed = false;
