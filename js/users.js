@@ -18,5 +18,11 @@ const USERS = {
     group: "WhiteWhale",
     passcode: "whale2026",
     displayName: "White Whale Mission Control"
+  },
+  "ROULETTEWENCH": {
+    role: "roulette",
+    group: null,
+    passcode: "roulette2026",
+    displayName: "Roulette Table"
   }
 };

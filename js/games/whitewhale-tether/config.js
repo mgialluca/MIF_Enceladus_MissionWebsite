@@ -97,19 +97,36 @@ export const TETHER_CONFIG = {
     "LCMS": ["LCMS", "LCMS spectra"]
   },
 
+  // "LCMS spectra" is the one instrument with a second dropdown — which real
+  // spectra pool (functions/lcms_spectra_data/) to pull from. It also can't
+  // be combined with "Dissolved Water Fraction" at all (blocked in both
+  // selectSizeBin() and selectInstrument(), see advanced-station-engine.js).
+  LCMS_SPECTRA_WORKUPS: ["Peptides", "Lipids"],
+
+  // Delay between RouletteWench submitting a spin result and the earned
+  // spectra actually being generated/uploaded (roulette-engine.js). 0 for
+  // now; raise this for a real workshop if a physical walk-to-the-table
+  // delay should be modeled instead of an instant one.
+  ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS: 0,
+
   REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine"],
 
   FLOW_CYTOMETER_URL:
     "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_flow_cytometer_sample",
   FACS_URL:
     "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_facs_sample",
+  GENERATE_LCMS_SPECTRA_URL:
+    "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_generate_lcms_spectra",
 
-  // One Cloud Function per instrument (every GCMS/LCMS mode included) — see functions/main.py.
+  // One Cloud Function per instrument (every GCMS/LCMS mode included) — see
+  // functions/main.py. "LCMS spectra" has no entry here — it never reaches
+  // finishAnalysis()'s generic instrument-URL lookup at all (see
+  // advanced-station-engine.js's startLcmsSpectraRequest/startAnalysis); its
+  // own Cloud Function URL is TETHER_CONFIG.GENERATE_LCMS_SPECTRA_URL above.
   INSTRUMENT_FUNCTION_URLS: {
     "ICP-MS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_icpms",
     "TC/TN Analyzer": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_tctn",
     "LCMS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_lcms",
-    "LCMS spectra": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_lcms_spectra",
     "GCMS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_gcms",
     "GCMS Derivatized": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_gcms_derivatized",
     "FTIR Spectra": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ftir",

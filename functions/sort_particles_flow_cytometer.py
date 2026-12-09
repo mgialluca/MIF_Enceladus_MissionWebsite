@@ -639,17 +639,27 @@ def generate_parcel_data(x, y, z, sample_volume_ml=1.0, rng=None):
 
 def uncapped_bin_totals(x, y, z, sample_volume_ml, rng=None):
     """
-    Total particle count per size bin (Cell + Vesicle + Debris combined — the
-    number participants see) for `sample_volume_ml` at (x, y, z). This is the
-    FACS reading: unlike generate_parcel_data, there is NO event cap, since no
-    per-event rows are created, just totals — however large the true count is.
-    sample_volume_ml may be 0 (e.g. a 1 mL request has no FACS remainder),
-    which correctly returns all zeros.
+    Total particle count per size bin for `sample_volume_ml` at (x, y, z).
+    This is the FACS reading: unlike generate_parcel_data, there is NO event
+    cap, since no per-event rows are created, just totals — however large the
+    true count is. sample_volume_ml may be 0 (e.g. a 1 mL request has no FACS
+    remainder), which correctly returns all zeros.
+
+    Returns {"combined": {...}, "cells": {...}, "vesicles": {...}}, each a
+    bin -> count dict. "combined" is Cell + Vesicle + Debris together — the
+    number participants see on the bin buttons, same shape this function
+    always returned. "cells"/"vesicles" break that same draw out by true
+    particle type (debris isn't biological and isn't surfaced here) — added
+    for LCMS Spectra's per-category particle-count input, which must derive
+    from (and sum back to) the exact totals already shown to the player, not
+    a fresh independent draw. These were already computed internally below
+    before being summed; this just stops discarding them.
     """
+    empty = {b: 0 for b in SIZE_BIN_NAMES}
     if rng is None:
         rng = np.random.default_rng()
     if sample_volume_ml <= 0:
-        return {b: 0 for b in SIZE_BIN_NAMES}
+        return {"combined": dict(empty), "cells": dict(empty), "vesicles": dict(empty)}
 
     p = get_parcel_params(x, y, z)
     n_cells = _scaled_count(p['cell_conc_per_ml'], sample_volume_ml, force_min_one=True)
@@ -659,9 +669,13 @@ def uncapped_bin_totals(x, y, z, sample_volume_ml, rng=None):
     cell_counts = _noisy_bin_counts(rng, n_cells, CELL_BIN_FRACTIONS)
     vesicle_counts = _noisy_bin_counts(rng, n_vesicles, p['vesicle_bin_fractions'])
 
-    totals = {b: int(cell_counts.get(b, 0)) + int(vesicle_counts.get(b, 0)) for b in SIZE_BIN_NAMES}
-    totals['<0.5um'] += int(n_debris)
-    return totals
+    combined = {b: int(cell_counts.get(b, 0)) + int(vesicle_counts.get(b, 0)) for b in SIZE_BIN_NAMES}
+    combined['<0.5um'] += int(n_debris)
+    return {
+        "combined": combined,
+        "cells": {b: int(cell_counts.get(b, 0)) for b in SIZE_BIN_NAMES},
+        "vesicles": {b: int(vesicle_counts.get(b, 0)) for b in SIZE_BIN_NAMES},
+    }
 
 
 def player_visible_csv(df):

@@ -32,6 +32,7 @@ from googleapiclient.http import MediaIoBaseUpload
 
 import sort_particles_flow_cytometer as flowcyt
 import instrument_concentrations
+import lcms_spectra
 
 initialize_app()
 
@@ -507,8 +508,9 @@ def whale_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
 # says so — "Dissolved Water Fraction" uses the bulk-water formula (and
 # floods out any other bucket selected alongside it); specific size buckets
 # use the particle formula against the REAL FACS-sorted counts
-# (facsBinTotals in the request body). LCMS spectra, FTIR Spectra, and
-# Incubations have no in-scope rows and stay on the old placeholder path.
+# (facsBinTotals in the request body). FTIR Spectra and Incubations have no
+# in-scope rows and stay on the old placeholder path; LCMS spectra never
+# reaches this handler at all — see whale_generate_lcms_spectra below.
 #
 # WhiteWhale's station x,y is the tether's own confirmed drop location
 # (tetherX/tetherY, set on the "Seafloor Scan" tab) — every call here reads
@@ -617,9 +619,15 @@ def whale_facs_sample(req: https_fn.Request) -> https_fn.Response:
 
     first_ml = min(1.0, total_volume_ml)
     remaining_ml = max(0.0, total_volume_ml - 1.0)
-    totals_first = flowcyt.uncapped_bin_totals(x_m, y_m, depth_m, first_ml)
-    totals_rest = flowcyt.uncapped_bin_totals(x_m, y_m, depth_m, remaining_ml)
-    bin_totals = {b: totals_first[b] + totals_rest[b] for b in totals_first}
+    split_first = flowcyt.uncapped_bin_totals(x_m, y_m, depth_m, first_ml)
+    split_rest = flowcyt.uncapped_bin_totals(x_m, y_m, depth_m, remaining_ml)
+    bin_totals = {b: split_first["combined"][b] + split_rest["combined"][b] for b in split_first["combined"]}
+    # Cell/vesicle breakdown of the SAME draw that produced bin_totals — stored
+    # alongside it so LCMS Spectra (added later) can read a particle-count
+    # input that's guaranteed to sum back to what's already shown on the bin
+    # buttons, rather than taking a fresh, inconsistent draw of its own.
+    cell_totals = {b: split_first["cells"][b] + split_rest["cells"][b] for b in split_first["cells"]}
+    vesicle_totals = {b: split_first["vesicles"][b] + split_rest["vesicles"][b] for b in split_first["vesicles"]}
 
     filename = f"{_whale_station_stem(station_label, station_id)}_Filtration{filtration_number}_FACS.csv"
 
@@ -637,6 +645,8 @@ def whale_facs_sample(req: https_fn.Request) -> https_fn.Response:
             "filename": filename,
             "driveFileId": file_id,
             "binTotals": bin_totals,
+            "cellBinTotals": cell_totals,
+            "vesicleBinTotals": vesicle_totals,
         }),
         status=200,
         content_type="application/json",
@@ -646,8 +656,7 @@ def whale_facs_sample(req: https_fn.Request) -> https_fn.Response:
 def _generate_whale_analysis_file(instrument, station_id, filtration_number, size_bins, volume_l, depth_m, reagent=None):
     """Placeholder data generator for whichever instruments
     instrument_has_concentration_data() says have no real reporting yet
-    (LCMS spectra, FTIR Spectra, Incubations) — just echoes the received
-    inputs."""
+    (FTIR Spectra, Incubations) — just echoes the received inputs."""
     lines = [
         f"Instrument: {instrument}",
         f"Station: {station_id}",
@@ -774,9 +783,91 @@ def whale_analyze_sample_lcms(req: https_fn.Request) -> https_fn.Response:
     return _handle_whale_analysis_request(req, "LCMS")
 
 
+# ======================================================================
+# WhiteWhale LCMS Spectra -> Roulette Table pipeline. "LCMS spectra" is an
+# LCMS mode like any other (INSTRUMENT_MODES in config.js), but it's the one
+# instrument whose real analysis doesn't happen on a timer at all, and so has
+# no whale_analyze_sample_lcms_spectra-style wrapper around
+# _handle_whale_analysis_request: "Analyze Sample" just queues a pending
+# request (groups/WhiteWhale/lcmsSpectraRequest/state, written by
+# advanced-station-engine.js's startAnalysis()) and tells the player to walk
+# to the physical Roulette Table. Only RouletteWench's page writes a result
+# into that doc; this function is what roulette-engine.js calls afterward
+# (after TETHER_CONFIG.ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS, currently 0) to
+# actually generate and upload however many spectra the spin earned.
+# ======================================================================
+
+def _lcms_spectra_usage_ref():
+    """One doc, WhiteWhale-wide: persistent per-pool 'already used this
+    session' filename lists (lcms_spectra.draw_filename's used_tracking),
+    so a team is never handed the same real spectrum twice while a fresh
+    one is still available in that pool."""
+    return (
+        firestore.client().collection("groups").document("WhiteWhale")
+        .collection("lcmsSpectraUsage").document("state")
+    )
+
+
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
-def whale_analyze_sample_lcms_spectra(req: https_fn.Request) -> https_fn.Response:
-    return _handle_whale_analysis_request(req, "LCMS spectra")
+def whale_generate_lcms_spectra(req: https_fn.Request) -> https_fn.Response:
+    data = req.get_json(silent=True)
+    if not data:
+        return https_fn.Response("Missing JSON body", status=400)
+
+    group = data.get("group", "WhiteWhale")
+    if group != "WhiteWhale":
+        return https_fn.Response(f"Unknown group for LCMS spectra: {group}", status=400)
+
+    workup = data.get("workup")
+    if workup not in ("Peptides", "Lipids"):
+        return https_fn.Response("workup must be 'Peptides' or 'Lipids'", status=400)
+
+    n_spectra = data.get("nSpectra", 0)
+    station_id = data.get("stationId")
+    station_label = data.get("stationLabel") or station_id
+    filtration_number = data.get("filtrationNumber")
+    size_bins = data.get("sizeBins") or []
+    volume_l = data.get("volumeL")
+    depth_m = data.get("depthM", 0)
+    x_m = data.get("xM", 0)
+    y_m = data.get("yM", 0)
+    n_cells = data.get("nCells", 0)
+    n_vesicles = data.get("nVesicles", 0)
+
+    if not n_spectra:
+        return https_fn.Response(
+            json.dumps({"status": "ok", "filenames": []}), status=200, content_type="application/json"
+        )
+
+    usage_ref = _lcms_spectra_usage_ref()
+    snapshot = usage_ref.get()
+    used_tracking = snapshot.to_dict() if snapshot.exists else {}
+
+    spectra = lcms_spectra.generate_n_spectra(
+        workup, x_m, y_m, depth_m, n_cells, n_vesicles, n_spectra, used_tracking
+    )
+    usage_ref.set(used_tracking, merge=True)
+
+    name_stem = _whale_station_stem(station_label, station_id)
+    bins_stem = "+".join(size_bins)
+    filenames = []
+    for i, (header_lines, mz, relabund, _category) in enumerate(spectra, start=1):
+        filename = f"{name_stem}_Filtration{filtration_number}_{bins_stem}_LCMSSpectra_{workup}_{i}.csv"
+        header = _build_file_header(
+            mission="White Whale", instrument="LCMS spectra",
+            x=x_m, y=y_m, z=depth_m, volume_ml=(volume_l or 0) * 1000, sample_type="size bin"
+        )
+        extra_header = "\n".join(header_lines) + "\n"
+        rows = "mz,Rel. Abundance\n" + "\n".join(f"{m:.5f},{r:.5f}" for m, r in zip(mz, relabund))
+        content = header + extra_header + rows + "\n"
+        file_id = upload_to_drive(GROUP_DRIVE_FOLDERS["WhiteWhale"], filename, content, mimetype="text/csv")
+        filenames.append({"filename": filename, "driveFileId": file_id})
+
+    return https_fn.Response(
+        json.dumps({"status": "ok", "filenames": filenames}),
+        status=200,
+        content_type="application/json",
+    )
 
 
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
@@ -928,9 +1019,12 @@ def _initial_whale_advanced_state():
         "requestedVolumeL": None,
         "currentFiltrationNumber": None,
         "facsBinTotals": None,
+        "facsCellTotals": None,
+        "facsVesicleTotals": None,
         "sizeBinsUsed": [],
         "selectedSizeBins": [],
         "selectedInstrument": None,
+        "selectedWorkup": None,
         "selectedReagent": None,
         "currentRun": None,
         "statusLog": [],
@@ -940,10 +1034,14 @@ def _initial_whale_advanced_state():
 
 def _reset_whitewhale(group_ref):
     """WhiteWhale tether reset: wipe sample/filtration counters, the tether
-    state doc (incl. every station's flow cytometer), and the advanced-data
-    session. Does NOT touch drones — WhiteWhale has none."""
+    state doc (incl. every station's flow cytometer), the advanced-data
+    session, any pending LCMS Spectra roulette request, and the LCMS Spectra
+    no-repeat usage tracking (a fresh session restarts every pool's "already
+    used" list too). Does NOT touch drones — WhiteWhale has none."""
     delete_collection(group_ref.collection("stationSamples"))
     delete_collection(group_ref.collection("filtrationSamples"))
+    group_ref.collection("lcmsSpectraRequest").document("state").delete()
+    group_ref.collection("lcmsSpectraUsage").document("state").delete()
 
     group_ref.collection("tether").document("state").set({
         "scanStartedAt": None,

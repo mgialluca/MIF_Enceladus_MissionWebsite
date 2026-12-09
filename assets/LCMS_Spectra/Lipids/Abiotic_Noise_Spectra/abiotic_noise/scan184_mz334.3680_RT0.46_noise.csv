@@ -1,0 +1,22 @@
+# MS2 fragment spectrum
+# ms_level=MS2
+# ms2_scan=184
+# retention_time_min=0.46
+# precursor_mz=334.36796
+# precursor_charge=1
+# precursor_neutral_mass=333.36068
+# precursor_mh=334.36796
+# isolation_mz=334.36796
+# isolation_width=2.00
+# collision_energy=30
+# mass_analyzer=EMILI v20
+mz,intensity,Rel. Abundance
+89.05837,54.00000,56.84211
+94.92960,45.00000,47.36842
+97.10005,36.00000,37.89474
+112.89572,95.00000,100.00000
+114.89310,44.00000,46.31579
+123.94017,50.00000,52.63158
+137.12688,45.00000,47.36842
+149.13342,30.00000,31.57895
+236.06668,48.00000,50.52632

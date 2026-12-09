@@ -3,10 +3,11 @@
 Documentation only. Firestore is schemaless; these paths are created the first
 time code writes to them. This file keeps every script touching them consistent.
 
-Game code: `js/games/whitewhale-tether/` + `pages/WhiteWhale/Phase1_DeployTether.html`
+Game code: `js/games/whitewhale-tether/` + `pages/WhiteWhale/Phase1_DeployTether.html` +
+`pages/roulette.html` (RouletteWench)
 Cloud Functions: `whale_collect_basic_data_sample`, `whale_flow_cytometer_sample`, `whale_facs_sample`,
-`whale_analyze_sample_{icpms,tctn,lcms,lcms_spectra,gcms,gcms_derivatized,ftir,tocdoc,ic,incubation}`,
-`reset_group` (WhiteWhale branch)
+`whale_analyze_sample_{icpms,tctn,lcms,gcms,gcms_derivatized,ftir,tocdoc,ic,incubation}`,
+`whale_generate_lcms_spectra`, `reset_group` (WhiteWhale branch)
 
 Every data file this game uploads (basic collection, Flow Cytometer, FACS, and
 each instrument analysis) is prefixed with the same `#`-comment metadata
@@ -132,12 +133,19 @@ analyzing). Written by `advanced-station-engine.js`, initialized by `reset_group
 
 Fields:
 - lockedStationId: <string> | null    // which station currently holds the lock
-- phase: "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing"
+- phase: "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing" | "awaiting_roulette"
 - requestedVolumeL: <number> | null   // this session's TOTAL requested filtration volume
 - currentFiltrationNumber: <number> | null   // from whale_flow_cytometer_sample's response;
                                               // reused by the FACS call and every analysis call
 - facsBinTotals: { [sizeBinId]: <number> } | null  // from whale_facs_sample; shown on the
                                                     // size-bin buttons once FACS finishes
+- facsCellTotals: { [sizeBinId]: <number> } | null    // same draw as facsBinTotals, cells only —
+- facsVesicleTotals: { [sizeBinId]: <number> } | null // vesicles only. Added for LCMS Spectra's
+    // N-cells/N-vesicles input (see lcmsSpectraRequest below), which must derive from the exact
+    // same draw already shown on the bin buttons, not a fresh/independent one. Both are the
+    // cells-only / vesicles-only dicts sort_particles_flow_cytometer.uncapped_bin_totals() already
+    // computes internally before summing into facsBinTotals — whale_facs_sample now returns (and
+    // finishFacsSorting() now stores) all three from that one call, instead of discarding two of them.
 - sizeBinsUsed: [ <sizeBin id>, ... ]  // each of the 7 items may only be analyzed once per sample
 - selectedSizeBins: [ <sizeBin id>, ... ]  // multi-select — combine several into one analysis
 - selectedInstrument: "ICP-MS" | "TC/TN Analyzer" | "LCMS" | "LCMS spectra" | "GCMS"
@@ -147,6 +155,7 @@ Fields:
   // GCMS's 2 modes (see TETHER_CONFIG.INSTRUMENT_MODES) — once a mode is
   // chosen it IS the instrument value; there's no separate "mode" field.
   // Clicking the family button itself selects that family's plain mode.
+- selectedWorkup: "Peptides" | "Lipids" | null  // only meaningful when instrument === "LCMS spectra"
 - selectedReagent: <string> | null    // only meaningful when instrument === "Incubations"
 - currentRun: null | {
     type: "flow_cytometer" | "facs_sorting" | "analysis",
@@ -154,6 +163,8 @@ Fields:
     volumeL,                        // flow_cytometer / analysis runs
     sizeBins, instrument, reagent   // analysis runs only
   }
+  // null (no timer at all) while phase === "awaiting_roulette" — that wait
+  // is resolved by a human at the Roulette Table, not a clock.
 - statusLog: [ up to 20 × { message: <string>, at: <epoch ms>|null }, newest first ]
 - lastUpdated: <epoch ms> (engine) or serverTimestamp (reset)
 
@@ -162,21 +173,29 @@ Phase flow:
     → (Begin Filtration, roll succeeds)        → flow_cytometer  (FLOW_CYTOMETER_SECONDS, fixed)
     → (FC finishes, upload fires)              → facs_sorting    ((volumeL - 1 mL) * FACS_SECONDS_PER_L)
     → (FACS finishes, upload fires)            → awaiting_analysis
-    → (size bin(s) + instrument + Analyze)     → analyzing       (ANALYSIS_SECONDS)
+    → (size bin(s) + instrument + Analyze, instrument !== "LCMS spectra") → analyzing  (ANALYSIS_SECONDS)
     → (analysis finishes, upload fires)        → awaiting_analysis (or idle if all 7 items used)
+    → (size bin(s) + Work Up + Analyze, instrument === "LCMS spectra")   → awaiting_roulette (no timer)
+    → (RouletteWench submits + upload delay elapses — see lcmsSpectraRequest below)
+                                                → awaiting_analysis (or idle if all 7 items used)
     → (Eject Sample, only while awaiting_analysis) → idle
 
   A broken roll on "Begin Filtration" never enters "flow_cytometer" — the
   cytometer goes straight to "broken" and phase stays "idle" (filtration
-  never happened). While phase !== "idle", every station's basic "Collect
-  Sample" is blocked too — there's only one tether's worth of power to go
-  around. Cytometer wear is credited once, for the FULL requested volume,
-  when the FACS stage finishes (Flow Cytometer and FACS count as the same
-  instrument for wear purposes).
+  never happened). While phase !== "idle" (including "awaiting_roulette" —
+  the lock stays held for the entire roulette round-trip, by design), every
+  station's basic "Collect Sample" is blocked too — there's only one
+  tether's worth of power to go around. Cytometer wear is credited once,
+  for the FULL requested volume, when the FACS stage finishes (Flow
+  Cytometer and FACS count as the same instrument for wear purposes).
 
   "Dissolved Water Fraction" is one of the 7 selectable items in
   selectedSizeBins/sizeBinsUsed; it never appears in facsBinTotals (no
-  particle count applies to it).
+  particle count applies to it). It can't be selected at all (blocked in
+  both `selectSizeBin()` and `selectInstrument()`) whenever "LCMS spectra"
+  is the active instrument — unlike every other instrument, where it just
+  floods out any other bucket selected alongside it, LCMS spectra needs a
+  real per-bucket particle count and can't fall back to a bulk reading.
 
   Most instruments now report REAL concentration data
   (`instrument_concentrations.py` — see [[instrument-concentrations]] for
@@ -189,9 +208,53 @@ Phase flow:
   `facsBinTotals` as the exact particle counts — `finishAnalysis()` in
   `advanced-station-engine.js` sends the current `adv.facsBinTotals` along
   with every analysis request so the report stays self-consistent with the
-  numbers already shown on the bin buttons. LCMS spectra, FTIR Spectra, and
-  Incubations have no in-scope spreadsheet rows and stay on the placeholder
-  path.
+  numbers already shown on the bin buttons. FTIR Spectra and Incubations
+  have no in-scope spreadsheet rows and stay on the placeholder path. LCMS
+  spectra has its own real generation pipeline (see below) instead of
+  either path.
+
+## Path: groups/WhiteWhale/lcmsSpectraRequest/state
+
+At most one of these is ever pending at once — the group-wide lock in
+`advancedStation/state` stays held for the whole roulette round-trip, so a
+true multi-item queue was never needed. Written by
+`advanced-station-engine.js`'s `startLcmsSpectraRequest()` (called from
+`startAnalysis()` when `selectedInstrument === "LCMS spectra"`), then by
+`roulette-engine.js` (RouletteWench's `submitRouletteResult()`), then
+deleted by `roulette-engine.js`'s `resolveRequest()` once that spin's
+spectra (if any) have been generated and uploaded.
+
+Fields (all set once at creation by startLcmsSpectraRequest, except the
+roulette-result fields below, null until RouletteWench submits):
+- status: "pending" | "resolved_pending_upload"
+- stationId, stationLabel, filtrationNumber, depthM, xM, yM, volumeL, sizeBins: [ <sizeBin id>, ... ]
+    // same shape/meaning as the matching fields in advancedStation/state at request time
+- workup: "Peptides" | "Lipids"
+- nCells, nVesicles: <number>  // summed over sizeBins from facsCellTotals/facsVesicleTotals —
+    // see advancedStation/state's note on those fields for why this is the exact draw already
+    // shown to the player, not a fresh one
+- rouletteColor: "red" | "black" | null
+- rouletteNumber: <number> | null
+- nSpectra: <number> | null   // roulette rules (roulette-engine.js's spectraEarned()): red, or any
+    // number <= 1 regardless of color, is 0 (instrument failed, request still consumed); black and
+    // a number > 1 earns floor(number / 2)
+- resolveAt: <epoch ms> | null  // set by submitRouletteResult() to
+    // Date.now() + TETHER_CONFIG.ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS * 1000 (currently 0)
+- requestedAt, lastUpdated: <epoch ms>
+
+## Path: groups/WhiteWhale/lcmsSpectraUsage/state
+
+Persistent, WhiteWhale-wide "already given out this session" filename
+tracking for `functions/lcms_spectra.py`'s `draw_filename()` — one field per
+(workup, category) pool, e.g. `"Peptides:biotic"`, keyed exactly as
+`generate_spectrum()` builds `pool_key`. Each value is the list of signal
+filenames already handed out from that pool; once every file in a pool has
+been used at least once, that pool's list resets to empty so repeats become
+possible again (expected to happen fast for the small Lipids pools — 5-28
+files — and rarely if ever for Peptides' much larger ones, by design).
+Read once and written once per `whale_generate_lcms_spectra` call (not once
+per spectrum). Wiped by `reset_group`'s WhiteWhale branch, same as every
+other per-session counter.
 
 ## Notes / known limitations
 

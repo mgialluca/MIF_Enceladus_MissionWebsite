@@ -28,6 +28,8 @@ document.getElementById("login-form").addEventListener("submit", function (e) {
   // Redirect based on role
   if (user.role === "admin") {
     window.location.href = "pages/admin.html";
+  } else if (user.role === "roulette") {
+    window.location.href = "pages/roulette.html";
   } else if (user.group === "HIVE") {
     window.location.href = "pages/HIVE/dashboard.html";
   } else if (user.group === "WhiteWhale") {

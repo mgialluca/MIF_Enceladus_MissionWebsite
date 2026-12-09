@@ -366,6 +366,12 @@
                     <label for="adv-mode-select">Mode</label>
                     <select id="adv-mode-select"></select>
                 </div>
+                <div id="adv-workup-row" style="display:none;">
+                    <label for="adv-workup-select">Work Up</label>
+                    <select id="adv-workup-select">
+                        <option value="">— choose —</option>
+                    </select>
+                </div>
                 <div id="adv-reagent-row" style="display:none;">
                     <label for="adv-reagent-select">Reagent</label>
                     <select id="adv-reagent-select">
@@ -409,9 +415,10 @@
         scanProgress, confirmTetherLocation, DOMAIN_OFFSET_M
       } from "../../js/games/whitewhale-tether/tether-engine.js";
       import {
-        beginFiltration, selectSizeBin, selectInstrument, selectReagent,
+        beginFiltration, selectSizeBin, selectInstrument, selectWorkup, selectReagent,
         startAnalysis, ejectSample, catchUpAdvancedStation, listenToAdvancedStation
       } from "../../js/games/whitewhale-tether/advanced-station-engine.js";
+      import { catchUpRoulette } from "../../js/games/whitewhale-tether/roulette-engine.js";
 
       const { OCEAN_DEPTH_M } = TETHER_CONFIG;
 
@@ -597,6 +604,8 @@
       const advInstrumentPanel = document.getElementById("adv-instrument-panel");
       const advSizeBinButtonsEl = document.getElementById("adv-sizebin-buttons");
       const advInstrumentButtonsEl = document.getElementById("adv-instrument-buttons");
+      const advWorkupRow = document.getElementById("adv-workup-row");
+      const advWorkupSelect = document.getElementById("adv-workup-select");
       const advReagentRow = document.getElementById("adv-reagent-row");
       const advReagentSelect = document.getElementById("adv-reagent-select");
       const advAnalyzeBtn = document.getElementById("adv-analyze-btn");
@@ -660,6 +669,16 @@
         }
         return instrument;
       }
+
+      TETHER_CONFIG.LCMS_SPECTRA_WORKUPS.forEach((w) => {
+        const opt = document.createElement("option");
+        opt.value = w;
+        opt.textContent = `${w} Work Up`;
+        advWorkupSelect.appendChild(opt);
+      });
+      advWorkupSelect.addEventListener("change", () => {
+        selectWorkup(advWorkupSelect.value).catch(console.error);
+      });
 
       TETHER_CONFIG.REAGENTS.forEach((r) => {
         const opt = document.createElement("option");
@@ -773,7 +792,10 @@
 
         // Bin buttons are multi-select — a participant can combine several
         // bins into one analysis — and show the FACS count once it's known
-        // (never for "dissolved", which has no particle count).
+        // (never for "dissolved", which has no particle count). "Dissolved"
+        // is additionally blocked outright under LCMS spectra — it can't be
+        // combined with (or used solo under) that instrument at all.
+        const blockDissolved = adv?.selectedInstrument === "LCMS spectra";
         Array.from(advSizeBinButtonsEl.children).forEach((btn) => {
           const binId = btn.dataset.bin;
           const used = sizeBinsUsed.includes(binId);
@@ -783,7 +805,7 @@
             ? `${SIZE_BIN_LABELS[binId]} (${formatParticleCount(count)})`
             : SIZE_BIN_LABELS[binId];
           btn.classList.toggle("active", selectedBins.includes(binId));
-          btn.disabled = !sessionReady || used;
+          btn.disabled = !sessionReady || used || (binId === "dissolved" && blockDissolved);
         });
 
         const activeFamily = instrumentFamily(adv?.selectedInstrument);
@@ -807,6 +829,13 @@
           advModeSelect.disabled = !sessionReady;
         }
 
+        const showWorkup = adv?.selectedInstrument === "LCMS spectra";
+        advWorkupRow.style.display = showWorkup ? "block" : "none";
+        if (showWorkup) {
+          advWorkupSelect.value = adv?.selectedWorkup || "";
+          advWorkupSelect.disabled = !sessionReady;
+        }
+
         const showReagent = adv?.selectedInstrument === "Incubations";
         advReagentRow.style.display = showReagent ? "block" : "none";
         if (showReagent) {
@@ -817,7 +846,8 @@
         // --- Analyze / Eject buttons ---
         const binsChosenAndUnused = selectedBins.length > 0 && selectedBins.every((b) => !sizeBinsUsed.includes(b));
         const reagentOk = adv?.selectedInstrument !== "Incubations" || !!adv?.selectedReagent;
-        advAnalyzeBtn.disabled = !(sessionReady && binsChosenAndUnused && !!adv?.selectedInstrument && reagentOk);
+        const workupOk = adv?.selectedInstrument !== "LCMS spectra" || !!adv?.selectedWorkup;
+        advAnalyzeBtn.disabled = !(sessionReady && binsChosenAndUnused && !!adv?.selectedInstrument && reagentOk && workupOk);
         advEjectBtn.disabled = !sessionReady;
 
         // --- Window 5: Data Collection Status — always visible, never greyed ---
@@ -1102,6 +1132,7 @@
         renderAdvancedTab();
       });
       catchUpAdvancedStation().catch(console.error);
+      catchUpRoulette().catch(console.error);
 
       renderScanTabAvailability();
       renderBasicTab();

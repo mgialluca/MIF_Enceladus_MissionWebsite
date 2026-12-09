@@ -1,0 +1,119 @@
+<!-- RouletteWench page: the physical roulette table operator records each spin here.
+     Resolves LCMS Spectra requests queued by WhiteWhale's advanced-data-collection tab. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Roulette Table</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <style>
+        body {
+            display: block;
+            height: auto;
+            min-height: 100vh;
+            align-items: normal;
+            justify-content: normal;
+            overflow-x: auto;
+        }
+        .login-container { margin: 2rem auto; max-width: 640px; }
+        table.spin-table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+        table.spin-table th, table.spin-table td {
+            border: 1px solid #3a4a58; padding: 0.5rem; text-align: left;
+        }
+        .spin-form { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1rem; }
+        .color-choice { display: flex; gap: 1.5rem; }
+        .color-choice label { display: flex; align-items: center; gap: 0.4rem; }
+        .spin-form input[type="number"] { width: 6rem; padding: 0.3rem; }
+        .spin-form button { align-self: flex-start; padding: 0.5rem 1.2rem; }
+        .feedback-msg.error { color: #ff8a8a; }
+        .feedback-msg.success { color: #8affa0; }
+        .empty-note { color: #9fb3c2; }
+    </style>
+</head>
+<body>
+    <div class="login-container">
+        <h1>Roulette Table</h1>
+        <p>Record each spin's result. Red, or any number &le;1, fails the instrument (0 spectra).
+           Black and a number &gt;1 earns half that number, rounded down.</p>
+        <div id="spin-container"></div>
+    </div>
+
+    <script src="../js/auth-guard.js"></script>
+    <script>
+      const user = requireAuth("roulette", null, "../index.html");
+    </script>
+
+    <script type="module">
+      import {
+        listenToRouletteRequest, submitRouletteResult, catchUpRoulette, spectraEarned
+      } from "../js/games/whitewhale-tether/roulette-engine.js";
+
+      const container = document.getElementById("spin-container");
+      let current = null;
+
+      function render() {
+        container.innerHTML = "";
+
+        if (!current || current.status !== "pending") {
+          const p = document.createElement("p");
+          p.className = "empty-note";
+          p.textContent = "No spins awaiting a result right now.";
+          container.appendChild(p);
+          return;
+        }
+
+        const table = document.createElement("table");
+        table.className = "spin-table";
+        table.innerHTML = `
+          <thead><tr><th>Station</th><th>Work Up</th><th>Size Bin(s)</th><th>Queued</th></tr></thead>
+          <tbody><tr>
+            <td>${current.stationLabel || current.stationId || "—"}</td>
+            <td>${current.workup || "—"}</td>
+            <td>${(current.sizeBins || []).join(", ") || "—"}</td>
+            <td>${current.requestedAt ? new Date(current.requestedAt).toLocaleTimeString() : "—"}</td>
+          </tr></tbody>
+        `;
+        container.appendChild(table);
+
+        const form = document.createElement("form");
+        form.className = "spin-form";
+        form.innerHTML = `
+          <div class="color-choice">
+            <label><input type="radio" name="color" value="red" required> Red</label>
+            <label><input type="radio" name="color" value="black" required> Black</label>
+          </div>
+          <label>Number: <input type="number" name="number" min="0" max="36" required></label>
+          <button type="submit">Submit Spin</button>
+          <p class="feedback-msg" id="spin-feedback"></p>
+        `;
+        container.appendChild(form);
+
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const feedback = document.getElementById("spin-feedback");
+          feedback.textContent = "";
+          feedback.className = "feedback-msg";
+          const color = form.querySelector('input[name="color"]:checked')?.value;
+          const number = form.querySelector('input[name="number"]').value;
+          try {
+            const earned = spectraEarned(color, number);
+            await submitRouletteResult(color, number);
+            feedback.textContent = earned > 0
+              ? `Recorded. ${earned} spectra earned — uploading shortly.`
+              : "Recorded. Instrument failed — 0 spectra.";
+            feedback.className = "feedback-msg success";
+          } catch (err) {
+            feedback.textContent = err.message;
+            feedback.className = "feedback-msg error";
+          }
+        });
+      }
+
+      listenToRouletteRequest((request) => {
+        current = request;
+        render();
+      });
+      catchUpRoulette();
+    </script>
+</body>
+</html>

@@ -31,12 +31,20 @@ const SIZE_BIN_LABELS = TETHER_CONFIG.SIZE_BINS.reduce((map, b) => {
   map[b.id] = b.label;
   return map;
 }, {});
+// Website size-bin id -> sort_particles_flow_cytometer-style bin name —
+// same translation main.py's _WEBSITE_BIN_TO_PARTICLE_BIN does, needed here
+// to sum facsCellTotals/facsVesicleTotals (keyed by particle-bin name) over
+// selectedSizeBins (keyed by website id) for an LCMS Spectra request.
+const SIZE_BIN_PARTICLE_KEY = TETHER_CONFIG.SIZE_BINS.reduce((map, b) => {
+  map[b.id] = b.particleBin;
+  return map;
+}, {});
 
 function advancedRef() {
   return doc(db, "groups", GROUP, "advancedStation", "state");
 }
 
-async function getAdvanced() {
+export async function getAdvanced() {
   const snap = await getDoc(advancedRef());
   return snap.exists() ? snap.data() : null;
 }
@@ -48,14 +56,17 @@ async function saveAdvanced(patch) {
 function initialAdvancedState() {
   return {
     lockedStationId: null,
-    // "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing"
+    // "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing" | "awaiting_roulette"
     phase: "idle",
     requestedVolumeL: null,
     currentFiltrationNumber: null,
-    facsBinTotals: null,       // { [sizeBinId]: count } — shown on the bin buttons once FACS finishes
+    facsBinTotals: null,       // { [particleBin]: count } — shown on the bin buttons once FACS finishes
+    facsCellTotals: null,      // { [particleBin]: count } — same draw as facsBinTotals, cells only
+    facsVesicleTotals: null,   // { [particleBin]: count } — same draw as facsBinTotals, vesicles only
     sizeBinsUsed: [],
     selectedSizeBins: [],      // multi-select: combine several bins into one analysis
     selectedInstrument: null,
+    selectedWorkup: null,      // only meaningful when instrument === "LCMS spectra"
     selectedReagent: null,
     currentRun: null,
     statusLog: []
@@ -137,9 +148,12 @@ export async function beginFiltration(stationId, volumeL) {
     requestedVolumeL: volume,
     currentFiltrationNumber: null,
     facsBinTotals: null,
+    facsCellTotals: null,
+    facsVesicleTotals: null,
     sizeBinsUsed: [],
     selectedSizeBins: [],
     selectedInstrument: null,
+    selectedWorkup: null,
     selectedReagent: null,
     currentRun: {
       type: "flow_cytometer",
@@ -161,11 +175,18 @@ export async function beginFiltration(stationId, volumeL) {
 // All no-ops outside "awaiting_analysis" — nothing to configure while
 // filtering, analyzing, or idle.
 
-/** Toggles one size bin (or "dissolved") in the multi-select set. */
+/**
+ * Toggles one size bin (or "dissolved") in the multi-select set.
+ * "dissolved" can't be combined with (or used solo under) "LCMS spectra" —
+ * mixing in bulk water would flood a per-bucket particle count that
+ * instrument specifically needs, so it's blocked outright rather than just
+ * flooding the result the way it does for every other instrument.
+ */
 export async function selectSizeBin(binId) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") return;
   if ((adv.sizeBinsUsed || []).includes(binId)) return;
+  if (binId === "dissolved" && adv.selectedInstrument === "LCMS spectra") return;
 
   const selected = adv.selectedSizeBins || [];
   const nextSelected = selected.includes(binId)
@@ -179,7 +200,25 @@ export async function selectInstrument(instrument) {
   if (!adv || adv.phase !== "awaiting_analysis") return;
   const patch = { selectedInstrument: instrument };
   if (instrument !== "Incubations") patch.selectedReagent = null;
+  if (instrument !== "LCMS spectra") {
+    patch.selectedWorkup = null;
+  } else {
+    // Switching to LCMS spectra drops "dissolved" from the current
+    // selection if it was already chosen under a different instrument.
+    const selected = adv.selectedSizeBins || [];
+    if (selected.includes("dissolved")) {
+      patch.selectedSizeBins = selected.filter((b) => b !== "dissolved");
+    }
+  }
   await saveAdvanced(patch);
+}
+
+/** Only meaningful when selectedInstrument === "LCMS spectra" — which real
+ * spectra pool (functions/lcms_spectra_data/) the request will draw from. */
+export async function selectWorkup(workup) {
+  const adv = await getAdvanced();
+  if (!adv || adv.phase !== "awaiting_analysis") return;
+  await saveAdvanced({ selectedWorkup: workup });
 }
 
 export async function selectReagent(reagent) {
@@ -189,6 +228,65 @@ export async function selectReagent(reagent) {
 }
 
 // ===================== Analyze Sample =====================
+
+function lcmsSpectraRequestRef() {
+  return doc(db, "groups", GROUP, "lcmsSpectraRequest", "state");
+}
+
+/** LCMS spectra's "Analyze Sample" doesn't run on a timer at all — it queues
+ * a pending request for the physical Roulette Table (roulette-engine.js
+ * owns everything from here: RouletteWench's submission, the upload delay,
+ * and finally releasing/continuing the station via releaseOrContinueStation
+ * below) and tells the player to go spin. The lock stays held the whole
+ * time; nothing else about this station or the group-wide advanced tab can
+ * proceed until that resolves. */
+async function startLcmsSpectraRequest(adv, selectedBins, station) {
+  if (!adv.selectedWorkup) throw new Error("Select Peptides or Lipids Work Up.");
+  if (selectedBins.includes("dissolved")) {
+    throw new Error("LCMS spectra can't use Dissolved Water Fraction.");
+  }
+
+  const particleBins = selectedBins.map((b) => SIZE_BIN_PARTICLE_KEY[b]).filter(Boolean);
+  const nCells = particleBins.reduce((sum, b) => sum + (adv.facsCellTotals?.[b] || 0), 0);
+  const nVesicles = particleBins.reduce((sum, b) => sum + (adv.facsVesicleTotals?.[b] || 0), 0);
+
+  const t = await getTetherSnapshot();
+
+  await setDoc(lcmsSpectraRequestRef(), {
+    status: "pending",
+    stationId: adv.lockedStationId,
+    stationLabel: station?.label,
+    filtrationNumber: adv.currentFiltrationNumber,
+    depthM: station?.assignedDepthM,
+    xM: t?.tetherX,
+    yM: t?.tetherY,
+    volumeL: adv.requestedVolumeL,
+    sizeBins: selectedBins,
+    workup: adv.selectedWorkup,
+    nCells,
+    nVesicles,
+    rouletteColor: null,
+    rouletteNumber: null,
+    nSpectra: null,
+    resolveAt: null,
+    requestedAt: Date.now(),
+    lastUpdated: Date.now()
+  });
+
+  const sizeBinsUsed = [...new Set([...(adv.sizeBinsUsed || []), ...selectedBins])];
+  await saveAdvanced({
+    phase: "awaiting_roulette",
+    sizeBinsUsed,
+    selectedSizeBins: [],
+    selectedInstrument: null,
+    selectedWorkup: null,
+    currentRun: null,
+    statusLog: appendLog(
+      adv.statusLog,
+      `LCMS spectra sample (${adv.selectedWorkup} Work Up) queued — proceed to the Roulette Table.`
+    )
+  });
+}
 
 export async function startAnalysis() {
   const adv = await getAdvanced();
@@ -209,6 +307,11 @@ export async function startAnalysis() {
   const t = await getTetherSnapshot();
   const station = findStation(t, adv.lockedStationId);
   if (!station) throw new Error("Station not found.");
+
+  if (adv.selectedInstrument === "LCMS spectra") {
+    await startLcmsSpectraRequest(adv, selectedBins, station);
+    return;
+  }
 
   const now = Date.now();
   const durationSeconds = TETHER_CONFIG.ANALYSIS_SECONDS;
@@ -258,9 +361,12 @@ export async function ejectSample() {
     requestedVolumeL: null,
     currentFiltrationNumber: null,
     facsBinTotals: null,
+    facsCellTotals: null,
+    facsVesicleTotals: null,
     sizeBinsUsed: [],
     selectedSizeBins: [],
     selectedInstrument: null,
+    selectedWorkup: null,
     selectedReagent: null,
     currentRun: null,
     statusLog: appendLog(adv.statusLog, `${label} ejected. Returning to standby.`)
@@ -348,6 +454,8 @@ async function finishFlowCytometer(adv, run, station, t) {
 async function finishFacsSorting(adv, run, station, t) {
   let log = adv.statusLog || [];
   let binTotals = null;
+  let cellBinTotals = null;
+  let vesicleBinTotals = null;
 
   try {
     const response = await fetch(TETHER_CONFIG.FACS_URL, {
@@ -368,6 +476,8 @@ async function finishFacsSorting(adv, run, station, t) {
     if (!response.ok) throw new Error(`Cloud Function HTTP ${response.status}: ${rawResponse.slice(0, 200)}`);
     const result = JSON.parse(rawResponse);
     binTotals = result.binTotals;
+    cellBinTotals = result.cellBinTotals;
+    vesicleBinTotals = result.vesicleBinTotals;
     log = appendLog(log, `FACS sorting complete, see file ${result.filename}`);
   } catch (err) {
     console.error(`FACS upload failed for ${GROUP}/${run.stationId}`, err);
@@ -389,6 +499,8 @@ async function finishFacsSorting(adv, run, station, t) {
   await saveAdvanced({
     phase: "awaiting_analysis",
     facsBinTotals: binTotals,
+    facsCellTotals: cellBinTotals,
+    facsVesicleTotals: vesicleBinTotals,
     currentRun: null,
     statusLog: log
   });
@@ -429,19 +541,36 @@ async function finishAnalysis(adv, run, station, t) {
   }
 
   const sizeBinsUsed = [...new Set([...(adv.sizeBinsUsed || []), ...run.sizeBins])];
+  await releaseOrContinueStation(sizeBinsUsed, log, station?.label || run.stationId);
+}
+
+/**
+ * Shared tail of "an analysis just finished" — used by finishAnalysis()
+ * above for every timer-driven instrument, and by roulette-engine.js once
+ * an LCMS spectra request's upload (or a failed, 0-spectra spin) completes.
+ * Releases the whole station back to "idle" once every size bin has been
+ * used, otherwise returns to "awaiting_analysis" so another bin/instrument
+ * combo can run against the same filtered sample.
+ */
+export async function releaseOrContinueStation(sizeBinsUsed, log, stationLabel) {
+  const adv = await getAdvanced();
+  if (!adv) return;
   const allBinsUsed = sizeBinsUsed.length >= TETHER_CONFIG.SIZE_BINS.length;
 
   if (allBinsUsed) {
-    log = appendLog(log, `All size bins analyzed — ${station?.label || run.stationId} automatically released.`);
+    log = appendLog(log, `All size bins analyzed — ${stationLabel} automatically released.`);
     await saveAdvanced({
       lockedStationId: null,
       phase: "idle",
       requestedVolumeL: null,
       currentFiltrationNumber: null,
       facsBinTotals: null,
+      facsCellTotals: null,
+      facsVesicleTotals: null,
       sizeBinsUsed: [],
       selectedSizeBins: [],
       selectedInstrument: null,
+      selectedWorkup: null,
       selectedReagent: null,
       currentRun: null,
       statusLog: log
@@ -452,6 +581,7 @@ async function finishAnalysis(adv, run, station, t) {
       sizeBinsUsed,
       selectedSizeBins: [],
       selectedInstrument: null,
+      selectedWorkup: null,
       selectedReagent: null,
       currentRun: null,
       statusLog: log
