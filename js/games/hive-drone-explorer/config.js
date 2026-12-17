@@ -76,7 +76,7 @@ export const MISSION_CONFIG = {
 
   REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine", "14C-DL-glycine"],
 
-  // --- Incubations carousel (5 trays x 12 vials, 30 mL/vial) — see
+  // --- Incubations carousel (5 trays x 12 vials, 15 mL/vial) — see
   // base-station-engine.js. Every vial draws from whichever drone funds the
   // tray — the drone's own bladder just needs >= INCUBATION_VIAL_VOLUME_ML
   // * INCUBATION_VIALS_PER_TRAY mL remaining; HIVE has no FACS/bucket
@@ -87,7 +87,7 @@ export const MISSION_CONFIG = {
   // a reagent can only be used by one tray per carousel.
   INCUBATION_TRAYS_PER_CAROUSEL: 5,
   INCUBATION_VIALS_PER_TRAY: 12,
-  INCUBATION_VIAL_VOLUME_ML: 30,
+  INCUBATION_VIAL_VOLUME_ML: 15,
   // No upper bound on duration anymore — the source data plateaus by 72h
   // and anything past that just continues the plateau with jitter (see
   // incubations.py's _load_and_process). Kept here only for display.

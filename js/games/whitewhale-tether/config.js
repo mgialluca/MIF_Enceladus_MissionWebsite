@@ -113,7 +113,7 @@ export const TETHER_CONFIG = {
 
   REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine", "14C-DL-glycine"],
 
-  // --- Incubations carousel (5 trays x 12 vials, 30 mL/vial) — see
+  // --- Incubations carousel (5 trays x 12 vials, 15 mL/vial) — see
   // advanced-station-engine.js. Every vial draws from the "Dissolved Water
   // Fraction" bucket — the CURRENT sample's total filtered volume, not a
   // specific particle size bin — but a Sample vial also needs the tray's
@@ -124,7 +124,7 @@ export const TETHER_CONFIG = {
   // match incubations.py's constants by hand.
   INCUBATION_TRAYS_PER_CAROUSEL: 5,
   INCUBATION_VIALS_PER_TRAY: 12,
-  INCUBATION_VIAL_VOLUME_ML: 30,
+  INCUBATION_VIAL_VOLUME_ML: 15,
   // No upper bound on duration anymore — the source data plateaus by 72h
   // and anything past that just continues the plateau with jitter (see
   // incubations.py's _load_and_process). Kept here only for display.

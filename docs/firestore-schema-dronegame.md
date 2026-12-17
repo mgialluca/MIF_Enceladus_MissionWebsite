@@ -148,7 +148,7 @@ Fields:
     // vials recorded "failed" by IncubationsAdmin are simply omitted from
     // results (no file, no entry) — not a "failed" upload.
   } ] }
-  // 5 one-time-use trays (12 vials each, 30 mL/vial). Submitting a tray
+  // 5 one-time-use trays (12 vials each, 15 mL/vial). Submitting a tray
   // debits the funding drone's bladder immediately but otherwise runs
   // entirely independently of stationStatus/currentRun, on its own
   // setTimeout (see base-station-engine.js's scheduleTrayTick) — see that

@@ -2,7 +2,7 @@
 incubations.py
 ================
 Per-vial output generator for HIVE and WhiteWhale's Incubations carousel
-(5 trays x 12 vials, 30 mL/vial — every vial in one tray shares the same
+(5 trays x 12 vials, 15 mL/vial — every vial in one tray shares the same
 reagent, and a reagent can only be used by one tray per station/carousel;
 that uniqueness is enforced client-side in the engines, not here). Reads
 example time-series from assets/Incubations/ (dev source of truth), copied
@@ -97,7 +97,7 @@ MAX_TEMPERATURE_C = 100.0
 # is synthesized as a jittered continuation of the curve's own plateau
 # rather than real data (see _load_and_process).
 SOURCE_DATA_MAX_MINUTES = 72 * 60
-VIAL_VOLUME_ML = 30.0
+VIAL_VOLUME_ML = 15.0
 VIALS_PER_TRAY = 12
 TRAYS_PER_CAROUSEL = 5
 

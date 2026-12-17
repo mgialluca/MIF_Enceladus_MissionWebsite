@@ -410,7 +410,7 @@ def hive_analyze_sample_fc(req: https_fn.Request) -> https_fn.Response:
 
 
 # ======================================================================
-# Incubations carousel (both missions) — 5 trays x 12 vials, 30 mL/vial.
+# Incubations carousel (both missions) — 5 trays x 12 vials, 15 mL/vial.
 # Replaces the old single-reagent/single-volume Incubation(s) placeholder
 # path entirely: the carousel UI (base-station-engine.js /
 # advanced-station-engine.js) collects all 12 vials' reagent/control-type/
