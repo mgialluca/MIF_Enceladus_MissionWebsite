@@ -66,22 +66,31 @@ Fields:
     incubationCarousel: { trays: [ 5 × {   // persists across sessions, same as cytometer —
       status: "unused" | "locked" | "generating" | "complete",   // one-time-use trays
       vials: [ 12 × null | {
-        reagent: <string>, controlType: "standard" | "positive" | "negative",
-        temperatureC: <number>, durationMinutes: <number>,
+        reagent: <string>,   // same for all 12 vials in a tray — a reagent can only be
+                              // used by one tray per station
+        controlType: "positive" | "negative" | "sample",
+        temperatureC: <number>, durationMinutes: <number>,  // no upper limit
         outcome: null | "success" | "failed"   // set by IncubationsAdmin; the EFFECTIVE
                                                 // outcome used to pick a file can still differ —
-                                                // see incubations.py's effective_outcome()
+                                                // see incubations.py's effective_outcome(). A
+                                                // recorded "failed" also means NO output file at
+                                                // all for that vial, regardless of control type.
       } ],
       selectedParticleBins: [ <particleBin>, ... ],   // this tray's chosen size buckets — a
-                                                       // Standard vial auto-fails unless this
+                                                       // Sample vial auto-fails unless this
                                                        // set covers <0.5um/0.5-1um/1-5um
       stationLabel, filtrationNumber, depthM, xM, yM,  // captured at submit time
       submittedAt: <epoch ms> | null,
-      lockEndsAt: <epoch ms> | null,
+      lockEndsAt: <epoch ms> | null,   // this tray's OWN independent timer — see
+                                        // scheduleTrayTick; unrelated to advancedStation's
+                                        // phase/currentRun, which is released immediately
+                                        // on submit (see advancedStation/state below)
       timerElapsed: <boolean>,
       adminResolvedAt: <epoch ms> | null,   // set once every vial has a recorded outcome
       filesGenerated: <boolean>,
-      results: null | [ { filename, driveFileId, outcome } | { filename, outcome, failed: true } ]
+      results: null | [ { filename, driveFileId } | { filename, failed: true } ]
+      // vials recorded "failed" by IncubationsAdmin are simply omitted from
+      // results (no file, no entry) — not a "failed" upload.
     } ] }
   } ]
 - lastUpdated: <epoch ms> (engine) or serverTimestamp (reset)
@@ -154,7 +163,11 @@ analyzing). Written by `advanced-station-engine.js`, initialized by `reset_group
 Fields:
 - lockedStationId: <string> | null    // which station currently holds the lock
 - phase: "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing"
-       | "awaiting_roulette" | "incubation_running"
+       | "awaiting_roulette"
+  // No "incubation_running" — submitting an Incubations tray releases the
+  // group lock immediately (same as finishing any other instrument), it
+  // never holds "awaiting_analysis"/"idle" open for its own wait. See
+  // submitIncubationTray() and tether/state's incubationCarousel above.
 - requestedVolumeL: <number> | null   // this session's TOTAL requested filtration volume
 - currentFiltrationNumber: <number> | null   // from whale_flow_cytometer_sample's response;
                                               // reused by the FACS call and every analysis call
@@ -186,15 +199,11 @@ Fields:
     stationId, startedAt: <epoch ms>, endsAt: <epoch ms>,
     volumeL,                 // flow_cytometer / analysis runs
     sizeBins, instrument     // analysis runs only
-  } | {
-    type: "incubation",
-    stationId, trayIndex: <0-4>, startedAt: <epoch ms>, endsAt: <epoch ms>
   }
   // null (no timer at all) while phase === "awaiting_roulette" — that wait
-  // is resolved by a human at the Roulette Table, not a clock. An
-  // "incubation" run's endsAt reaching now only flips that tray's
-  // timerElapsed (see tether/state's incubationCarousel above) — the
-  // actual release additionally waits on IncubationsAdmin.
+  // is resolved by a human at the Roulette Table, not a clock. Incubations
+  // never sets currentRun at all — its tray timer lives entirely in
+  // tether/state's incubationCarousel.lockEndsAt, independent of this doc.
 - statusLog: [ up to 20 × { message: <string>, at: <epoch ms>|null }, newest first ]
 - lastUpdated: <epoch ms> (engine) or serverTimestamp (reset)
 
@@ -209,22 +218,26 @@ Phase flow:
     → (RouletteWench submits + upload delay elapses — see lcmsSpectraRequest below)
                                                 → awaiting_analysis (or idle if all 7 items used)
     → (size bin(s) incl. bottom 3 + tray fully configured + Submit Tray, instrument === "Incubations")
-                                                → incubation_running (lock duration — see
-                                                   tether/state's incubationCarousel.lockEndsAt;
-                                                   0 for now)
-    → (lock timer elapses AND IncubationsAdmin records every vial — either order; see
-       incubation-engine functions in advanced-station-engine.js)
-                                                → awaiting_analysis (or idle if all 7 items used)
+                                                → awaiting_analysis (or idle if all 7 items used),
+                                                   IMMEDIATELY — same as finishing any other
+                                                   instrument. The tray itself keeps running
+                                                   independently in the background on its own
+                                                   timer (tether/state's incubationCarousel.
+                                                   lockEndsAt; see scheduleTrayTick in
+                                                   advanced-station-engine.js) and does NOT hold
+                                                   this phase/lock open while it incubates — see
+                                                   Phase1_DeployTether.html's "Incubation Status"
+                                                   tab for the live list of in-flight trays.
     → (Eject Sample, only while awaiting_analysis) → idle
 
   A broken roll on "Begin Filtration" never enters "flow_cytometer" — the
   cytometer goes straight to "broken" and phase stays "idle" (filtration
-  never happened). While phase !== "idle" (including "awaiting_roulette" and
-  "incubation_running" — both lock the whole group for their entire wait, by
-  design), every station's basic "Collect Sample" is blocked too — there's
-  only one tether's worth of power to go around. Cytometer wear is credited
-  once, for the FULL requested volume, when the FACS stage finishes (Flow
-  Cytometer and FACS count as the same instrument for wear purposes).
+  never happened). While phase !== "idle" (including "awaiting_roulette",
+  which locks the whole group for its entire wait, by design), every
+  station's basic "Collect Sample" is blocked too — there's only one
+  tether's worth of power to go around. Cytometer wear is credited once, for
+  the FULL requested volume, when the FACS stage finishes (Flow Cytometer
+  and FACS count as the same instrument for wear purposes).
 
   "Dissolved Water Fraction" is one of the 7 selectable items in
   selectedSizeBins/sizeBinsUsed; it never appears in facsBinTotals (no

@@ -283,6 +283,13 @@
         }
         .incubation-vial-table .duration-cell { display: flex; gap: 0.25rem; }
         .incubation-dialog-actions { display: flex; gap: 0.75rem; margin-top: 1rem; }
+
+        .tray-card {
+            border: 1px solid #2f5a7a; border-radius: 6px; padding: 0.75rem 1rem;
+            margin-bottom: 1rem;
+        }
+        .tray-card h3 { margin: 0 0 0.35rem; }
+        .tray-card p { margin: 0.2rem 0; color: #a8cbe0; }
     </style>
 </head>
 <body>
@@ -291,6 +298,7 @@
         <button class="page-tab-btn active" data-page-tab="scan" id="page-tab-btn-scan">Seafloor Scan</button>
         <button class="page-tab-btn" data-page-tab="basic" id="page-tab-btn-basic" disabled>Basic Data Collection &amp; Site Selection</button>
         <button class="page-tab-btn" data-page-tab="advanced" id="page-tab-btn-advanced" disabled>Advanced Data Collection</button>
+        <button class="page-tab-btn" data-page-tab="incubationstatus" id="page-tab-btn-incubationstatus">Incubation Status</button>
     </div>
 
     <!-- ===================== Seafloor Scan tab ===================== -->
@@ -414,10 +422,21 @@
         </div>
     </div>
 
+    <!-- ===================== Incubation Status tab ===================== -->
+    <div id="page-tab-incubationstatus" class="page-tab-content">
+        <div class="ops-layout">
+            <div class="panel adv-full-panel">
+                <h2>Incubation Trays — All Stations</h2>
+                <p>Submitting a tray no longer occupies the station or the group lock — it keeps running here in the background. Check Drive for results once a tray is complete.</p>
+                <div id="incubation-status-list"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- ===================== Incubations carousel popup ===================== -->
     <dialog id="incubation-dialog" class="incubation-dialog">
         <h2>Incubations Carousel — <span id="incubation-station-label"></span></h2>
-        <p class="incubation-hint">5 trays, 12 vials each, 30 mL/vial drawn from the Dissolved Water Fraction budget. Temperature can be set anywhere from 0&ndash;100&deg;C, and duration anywhere up to 72 hours. Configure every vial, then submit the whole tray at once — each tray may only be used once.</p>
+        <p class="incubation-hint">5 trays, 12 vials each, 30 mL/vial drawn from the Dissolved Water Fraction budget. Every vial in a tray must use the same reagent, and each reagent may only be used by one tray at this station. Temperature can be set anywhere from 0&ndash;100&deg;C; there is no limit on duration. Configure every vial, then submit the whole tray at once — each tray may only be used once.</p>
         <div class="incubation-tray-row" id="incubation-tray-buttons"></div>
         <div id="incubation-tray-detail"></div>
         <div class="incubation-dialog-actions">
@@ -482,7 +501,7 @@
       let advanced = null;      // latest groups/WhiteWhale/advancedStation/state snapshot
 
       // ===================== Page-level tabs =====================
-      const PAGE_TABS = ["scan", "basic", "advanced"];
+      const PAGE_TABS = ["scan", "basic", "advanced", "incubationstatus"];
       const pageTabBtn = {}, pageTabContent = {};
       PAGE_TABS.forEach((tab) => {
         pageTabBtn[tab] = document.getElementById(`page-tab-btn-${tab}`);
@@ -495,6 +514,7 @@
           pageTabBtn[t].classList.toggle("active", t === tab);
           pageTabContent[t].classList.toggle("active", t === tab);
         });
+        if (tab === "incubationstatus") renderIncubationStatusTab();
       }
       PAGE_TABS.forEach((tab) => {
         pageTabBtn[tab].addEventListener("click", () => showPageTab(tab));
@@ -1156,6 +1176,58 @@
       }
       requestAnimationFrame(frameLoop);
 
+      // ===================== Incubation Status tab =====================
+      // Read-only, live list of every submitted tray (pending or complete)
+      // across ALL stations — trays no longer occupy a station or the group
+      // lock, so this is the only place to see them in progress. Never
+      // shows outcome/success-failure.
+      function formatTimeRemaining(endsAt) {
+        const ms = endsAt - Date.now();
+        if (ms <= 0) return "due now";
+        const totalSeconds = Math.ceil(ms / 1000);
+        const h = Math.floor(totalSeconds / 3600);
+        const m = Math.floor((totalSeconds % 3600) / 60);
+        const s = totalSeconds % 60;
+        return h > 0 ? `${h}h ${m}m remaining` : m > 0 ? `${m}m ${s}s remaining` : `${s}s remaining`;
+      }
+
+      function renderIncubationStatusTab() {
+        const listEl = document.getElementById("incubation-status-list");
+        const entries = [];
+        (tether?.stations || []).forEach((station) => {
+          (station.incubationCarousel?.trays || []).forEach((tray, i) => {
+            if (tray.status !== "unused") entries.push({ station, tray, i });
+          });
+        });
+
+        if (entries.length === 0) {
+          listEl.innerHTML = '<p class="queue-count">No incubation trays submitted yet.</p>';
+          return;
+        }
+
+        listEl.innerHTML = entries.map(({ station, tray, i }) => {
+          const reagent = tray.vials?.[0]?.reagent || "—";
+          const counts = {};
+          (tray.vials || []).forEach((v) => { counts[v?.controlType] = (counts[v?.controlType] || 0) + 1; });
+          const countsText = TETHER_CONFIG.INCUBATION_CONTROL_TYPES
+            .filter((c) => counts[c.value])
+            .map((c) => `${counts[c.value]} ${c.label}`)
+            .join(", ");
+          const statusText = tray.status === "locked"
+            ? `Incubating — ${formatTimeRemaining(tray.lockEndsAt)}${tray.timerElapsed ? " (awaiting IncubationsAdmin)" : ""}`
+            : tray.status === "generating"
+              ? "Generating files…"
+              : "Complete — see Drive";
+          return `
+            <div class="tray-card">
+              <h3>${station.label} — Tray ${i + 1} — ${reagent}</h3>
+              <p>${countsText}</p>
+              <p>${statusText}</p>
+            </div>
+          `;
+        }).join("");
+      }
+
       // ===================== Incubations carousel dialog =====================
       // openTrayIndex and draftVials are both local, client-side-only UI
       // state — nothing is written to Firestore until "Submit Tray". An
@@ -1224,17 +1296,36 @@
         incubationSubmitBtn.disabled = !draftVials || !draftVials.every(draftVialComplete);
       }
 
+      // Reagents already committed to some OTHER tray at this station —
+      // each reagent can only be used by one tray.
+      function reagentsUsedElsewhere(trayIndex) {
+        const trays = lockedStation()?.incubationCarousel?.trays || [];
+        return new Set(
+          trays
+            .filter((t, i) => i !== trayIndex && t.status !== "unused")
+            .map((t) => t.vials?.[0]?.reagent)
+            .filter(Boolean)
+        );
+      }
+
+      function controlTypeLabel(value) {
+        return TETHER_CONFIG.INCUBATION_CONTROL_TYPES.find((c) => c.value === value)?.label || value || "—";
+      }
+
       // Read-only summary for a tray that's already locked/generating/complete.
+      // Never shows outcome/success-failure — that's hidden from participants.
       function renderIncubationTrayDetail(tray) {
-        const outcomeLines = (tray.vials || [])
-          .map((v, i) => `Vial ${i + 1}: ${v?.reagent || "—"} / ${v?.controlType || "—"} — outcome: ${v?.outcome || "pending"}`)
+        const reagent = tray.vials?.[0]?.reagent || "—";
+        const vialLines = (tray.vials || [])
+          .map((v, i) => `Vial ${i + 1}: ${controlTypeLabel(v?.controlType)}, ${v?.temperatureC ?? "—"}&deg;C, ${v?.durationMinutes != null ? `${v.durationMinutes} min` : "—"}`)
           .join("<br>");
-        const resultLines = tray.results
+        const resultLines = tray.results && tray.results.length
           ? tray.results.map((r) => `${r.filename}${r.failed ? " (upload failed)" : ""}`).join("<br>")
           : "";
         incubationTrayDetailEl.innerHTML = `
           <p><strong>Status:</strong> ${TRAY_STATUS_LABEL[tray.status] || tray.status}</p>
-          <p>${outcomeLines}</p>
+          <p><strong>Reagent:</strong> ${reagent}</p>
+          <p>${vialLines}</p>
           ${resultLines ? `<p><strong>Files:</strong><br>${resultLines}</p>` : ""}
         `;
         incubationSubmitBtn.disabled = true;
@@ -1243,21 +1334,22 @@
       // Builds the editable vial-configuration form ONCE per tray-open —
       // never rebuilt while the user is mid-edit (see the module comment
       // above). Each field writes directly into draftVials[vialIndex] on
-      // input; nothing is sent to Firestore here.
+      // input; nothing is sent to Firestore here. Reagent is a single
+      // tray-wide choice (every vial in a tray must share it) rather than
+      // a per-vial field.
       function buildEditableVialTable(trayIndex) {
+        const usedReagents = reagentsUsedElsewhere(trayIndex);
+        const reagentOptions = TETHER_CONFIG.REAGENTS.map((r) =>
+          `<option value="${r}" ${draftVials[0].reagent === r ? "selected" : ""} ${usedReagents.has(r) ? "disabled" : ""}>${r}${usedReagents.has(r) ? " (used)" : ""}</option>`
+        ).join("");
+
         const rows = draftVials.map((v, vialIndex) => `
           <tr data-vial="${vialIndex}">
             <td>${vialIndex + 1}</td>
             <td>
-              <select class="vial-reagent">
-                <option value="">— choose —</option>
-                ${TETHER_CONFIG.REAGENTS.map((r) => `<option value="${r}" ${v.reagent === r ? "selected" : ""}>${r}</option>`).join("")}
-              </select>
-            </td>
-            <td>
               <select class="vial-control-type">
                 <option value="">— choose —</option>
-                ${TETHER_CONFIG.INCUBATION_CONTROL_TYPES.map((c) => `<option value="${c}" ${v.controlType === c ? "selected" : ""}>${c}</option>`).join("")}
+                ${TETHER_CONFIG.INCUBATION_CONTROL_TYPES.map((c) => `<option value="${c.value}" ${v.controlType === c.value ? "selected" : ""}>${c.label}</option>`).join("")}
               </select>
             </td>
             <td><input type="number" class="vial-temp" min="${TETHER_CONFIG.INCUBATION_MIN_TEMPERATURE_C}" max="${TETHER_CONFIG.INCUBATION_MAX_TEMPERATURE_C}" step="any" value="${v.temperatureC}"></td>
@@ -1272,17 +1364,27 @@
         `).join("");
 
         incubationTrayDetailEl.innerHTML = `
+          <label for="tray-reagent-select">Reagent (same for every vial in this tray)</label>
+          <select id="tray-reagent-select">
+            <option value="">— choose —</option>
+            ${reagentOptions}
+          </select>
           <table class="incubation-vial-table">
-            <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th></tr></thead>
+            <thead><tr><th>Vial</th><th>Experiment Type</th><th>Temp (°C)</th><th>Duration</th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         `;
+
+        incubationTrayDetailEl.querySelector("#tray-reagent-select").addEventListener("change", (e) => {
+          draftVials.forEach((v) => { v.reagent = e.target.value; });
+          updateIncubationSubmitState();
+        });
 
         incubationTrayDetailEl.querySelectorAll("tr[data-vial]").forEach((tr) => {
           const vialIndex = Number(tr.dataset.vial);
           const sync = () => {
             draftVials[vialIndex] = {
-              reagent: tr.querySelector(".vial-reagent").value,
+              reagent: draftVials[vialIndex].reagent,
               controlType: tr.querySelector(".vial-control-type").value,
               temperatureC: tr.querySelector(".vial-temp").value,
               durationRaw: tr.querySelector(".vial-duration").value,
@@ -1365,6 +1467,7 @@
         renderScanTabAvailability();
         renderBasicTab();
         renderAdvancedTab();
+        renderIncubationStatusTab();
       });
       catchUpTether().catch(console.error);
 
@@ -1379,6 +1482,7 @@
       renderScanTabAvailability();
       renderBasicTab();
       renderAdvancedTab();
+      renderIncubationStatusTab();
     </script>
 </body>
 </html>

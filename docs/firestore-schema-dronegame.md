@@ -113,45 +113,51 @@ Fields:
   // button itself just selects the plain "GCMS" mode by default. Selecting
   // "Incubation" opens the carousel popup instead of the normal volume/
   // Analyze Sample flow — see incubationCarousel below.
-- stationStatus: "standby" | "analyzing" | "incubation_running"
+- stationStatus: "standby" | "analyzing"
+  // Submitting an Incubations tray does NOT set this to "analyzing" or
+  // anything else — it never occupies the station at all (see
+  // incubationCarousel below); the station goes right back to standby.
 - currentRun: null | {
     type: "analysis",
     droneId, volumeToAnalyzeL, instrument,
     originPosition: { x, y, z },
     startedAt: <epoch ms>, endsAt: <epoch ms>
-  } | {
-    type: "incubation",
-    trayIndex: <0-4>,
-    startedAt: <epoch ms>, endsAt: <epoch ms>
   }
-  // "incubation" runs have no timer-driven upload at endsAt — reaching it
-  // only flips incubationCarousel.trays[trayIndex].timerElapsed; the actual
-  // generation/upload/release additionally waits on IncubationsAdmin. See
-  // incubationCarousel below.
 - incubationCarousel: { trays: [ 5 × {
     status: "unused" | "locked" | "generating" | "complete",
     vials: [ 12 × null | {
-      reagent: <string>, controlType: "standard" | "positive" | "negative",
-      temperatureC: <number>, durationMinutes: <number>,
+      reagent: <string>,   // same for all 12 vials in a tray — a reagent can
+                            // only be used by one tray per carousel
+      controlType: "positive" | "negative" | "sample",
+      temperatureC: <number>, durationMinutes: <number>,  // no upper limit
       outcome: null | "success" | "failed"   // set by IncubationsAdmin; the EFFECTIVE
                                               // outcome used to pick a file can still differ —
-                                              // see incubations.py's effective_outcome()
+                                              // see incubations.py's effective_outcome(). A
+                                              // recorded "failed" also means NO output file at
+                                              // all for that vial, regardless of control type.
     } ],
     fundingDroneId: <string> | null,          // which drone's bladder funded this tray
     originPosition: { x, y, z } | null,       // captured from that drone's sample at submit time
     submittedAt: <epoch ms> | null,
-    lockEndsAt: <epoch ms> | null,
+    lockEndsAt: <epoch ms> | null,            // this tray's OWN independent timer — see
+                                               // scheduleTrayTick; unrelated to currentRun/stationStatus
     timerElapsed: <boolean>,
     adminResolvedAt: <epoch ms> | null,       // set once every vial has a recorded outcome
     filesGenerated: <boolean>,
-    results: null | [ { filename, driveFileId, outcome } | { filename, outcome, failed: true } ]
+    results: null | [ { filename, driveFileId } | { filename, failed: true } ]
+    // vials recorded "failed" by IncubationsAdmin are simply omitted from
+    // results (no file, no entry) — not a "failed" upload.
   } ] }
-  // 5 one-time-use trays (12 vials each, 30 mL/vial) — see
-  // base-station-engine.js's "Incubations carousel" section for the full
-  // submitIncubationTray/resolveTray design (the two-trigger timer+admin
-  // resolution and why claimTrayForGeneration must be a Firestore
-  // transaction). Persists across sessions like the drones; only
-  // reset_group resets it.
+  // 5 one-time-use trays (12 vials each, 30 mL/vial). Submitting a tray
+  // debits the funding drone's bladder immediately but otherwise runs
+  // entirely independently of stationStatus/currentRun, on its own
+  // setTimeout (see base-station-engine.js's scheduleTrayTick) — see that
+  // file's "Incubations carousel" section for the full submitIncubationTray/
+  // resolveTray design (the two-trigger timer+admin resolution and why
+  // claimTrayForGeneration must be a Firestore transaction). Persists
+  // across sessions like the drones; only reset_group resets it. See
+  // Phase1_ReleaseDrones.html's "Incubation Status" tab for the
+  // participant-facing live list of in-flight/complete trays.
 - statusLog: [ up to 20 × { message: <string>, at: <epoch ms>|null }, newest first ]
 - lastUpdated: <epoch ms>
 

@@ -16,7 +16,10 @@
             justify-content: normal;
             overflow-x: auto;
         }
-        .login-container { margin: 2rem auto; max-width: 1000px; }
+        /* Shared .login-container is a fixed 320px (sized for the login box) —
+           override it to actually grow for this page's wide tray tables,
+           instead of just capping growth with max-width while width stays 320px. */
+        .login-container { width: 95%; max-width: 1000px; margin: 2rem auto; }
         .mission-tabs { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
         .mission-tabs button {
             background: #1c3c56; color: #a8cbe0; border: none; border-radius: 5px;
@@ -27,6 +30,7 @@
         .mission-panel.active { display: block; }
         .tray-card {
             border: 1px solid #2f5a7a; border-radius: 6px; padding: 1rem; margin-bottom: 1.5rem;
+            overflow-x: auto;
         }
         table.vial-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 0.75rem 0; }
         table.vial-table th, table.vial-table td { border: 1px solid #1c3c56; padding: 0.4rem; text-align: left; }
@@ -77,18 +81,24 @@
         });
       });
 
+      const CONTROL_TYPE_LABELS = {
+        positive: "Positive Control",
+        negative: "Negative Control",
+        sample: "Sample"
+      };
+
       function vialSummaryRows(vials) {
         return vials.map((v, i) => `
           <tr data-vial="${i}">
             <td>${i + 1}</td>
             <td>${v?.reagent || "—"}</td>
-            <td>${v?.controlType || "—"}</td>
+            <td>${CONTROL_TYPE_LABELS[v?.controlType] || v?.controlType || "—"}</td>
             <td>${v?.temperatureC ?? "—"}</td>
             <td>${v?.durationMinutes != null ? `${v.durationMinutes} min` : "—"}</td>
             <td>
               <div class="outcome-choice">
                 <label><input type="radio" name="outcome-${i}" value="success"> Success</label>
-                <label><input type="radio" name="outcome-${i}" value="failed"> Failed</label>
+                <label><input type="radio" name="outcome-${i}" value="failed"> Failed (no file)</label>
               </div>
             </td>
           </tr>
@@ -126,7 +136,7 @@
             <h3>Tray ${i + 1} — ${tray.fundingDroneId || "—"}</h3>
             <p>Submitted: ${tray.submittedAt ? new Date(tray.submittedAt).toLocaleString() : "—"}</p>
             <table class="vial-table">
-              <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
+              <thead><tr><th>Vial</th><th>Reagent</th><th>Experiment Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
               <tbody>${vialSummaryRows(tray.vials)}</tbody>
             </table>
             <button type="button" class="record-btn">Record Results</button>
@@ -189,7 +199,7 @@
             <h3>${station.label} — Tray ${i + 1}</h3>
             <p>Submitted: ${tray.submittedAt ? new Date(tray.submittedAt).toLocaleString() : "—"}</p>
             <table class="vial-table">
-              <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
+              <thead><tr><th>Vial</th><th>Reagent</th><th>Experiment Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
               <tbody>${vialSummaryRows(tray.vials)}</tbody>
             </table>
             <button type="button" class="record-btn">Record Results</button>

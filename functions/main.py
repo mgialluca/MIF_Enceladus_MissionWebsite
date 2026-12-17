@@ -428,17 +428,23 @@ def _build_incubation_vial_file(mission, x, y, z, tray_index, vial_index, vial, 
     (the recorded IncubationsAdmin call)}. selected_particle_bins is the
     TRAY's own choice (one selection shared by all 12 vials) — WhiteWhale
     only; always None for HIVE, which has no FACS bucket model at all.
-    Returns (filename_tag, content, mimetype, effective_outcome)."""
+    Returns (filename_tag, content, mimetype, suppressed) — neither the
+    filename nor the content ever mentions success/failure, so a
+    participant reading Drive can't infer it; suppressed=True means the
+    caller should skip uploading anything at all for this vial (an
+    IncubationsAdmin-recorded "failed", see incubations.generate_vial_output)."""
     reagent = vial["reagent"]
     control_type = vial["controlType"]
     temperature_c = vial["temperatureC"]
     duration_minutes = vial["durationMinutes"]
     recorded_outcome = vial["outcome"]
 
-    outcome, df, note = incubations.generate_vial_output(
+    outcome, df, note, suppressed = incubations.generate_vial_output(
         control_type, recorded_outcome, reagent, temperature_c, duration_minutes,
         x, y, z, selected_particle_bins=selected_particle_bins
     )
+    if suppressed:
+        return None, None, None, True
 
     header = _build_file_header(
         mission=mission, instrument="Incubations",
@@ -449,17 +455,16 @@ def _build_incubation_vial_file(mission, x, y, z, tray_index, vial_index, vial, 
         f"# Control Type: {control_type}\n"
         f"# Requested Temperature (C): {temperature_c}\n"
         f"# Requested Duration (min): {duration_minutes}\n"
-        f"# Outcome: {outcome}\n"
     )
     reagent_stem = "".join(ch for ch in reagent if ch.isalnum())
-    tag = f"Tray{tray_index}_Vial{vial_index}_{reagent_stem}_{control_type}_{outcome}"
+    tag = f"Tray{tray_index}_Vial{vial_index}_{reagent_stem}_{control_type}"
 
     if df is None:
         content = header + extra_header + f"# {note}\n"
-        return tag, content, "text/plain", outcome
+        return tag, content, "text/plain", False
 
     content = header + extra_header + df.to_csv(index=False)
-    return tag, content, "text/csv", outcome
+    return tag, content, "text/csv", False
 
 
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
@@ -491,17 +496,19 @@ def hive_generate_incubation_tray(req: https_fn.Request) -> https_fn.Response:
 
     results = []
     for vial_index, vial in enumerate(vials, start=1):
-        tag, content, mimetype, outcome = _build_incubation_vial_file(
+        tag, content, mimetype, suppressed = _build_incubation_vial_file(
             "HIVE", x_m, y_m, z_m, tray_index, vial_index, vial
         )
+        if suppressed:
+            continue  # IncubationsAdmin recorded "failed" for this vial — no file at all
         ext = "csv" if mimetype == "text/csv" else "txt"
         filename = f"{drone_id}_Incubation_{tag}.{ext}"
         try:
             file_id = upload_to_drive_with_retries(GROUP_DRIVE_FOLDERS["HIVE"], filename, content, mimetype=mimetype)
-            results.append({"filename": filename, "driveFileId": file_id, "outcome": outcome})
+            results.append({"filename": filename, "driveFileId": file_id})
         except Exception as err:  # noqa: BLE001 - log and continue, same pattern as whale_generate_lcms_spectra
             print(f"Incubation vial upload failed for {filename}: {err}")
-            results.append({"filename": filename, "outcome": outcome, "failed": True})
+            results.append({"filename": filename, "failed": True})
 
     return https_fn.Response(
         json.dumps({"status": "ok", "vials": results}),
@@ -1047,20 +1054,22 @@ def whale_generate_incubation_tray(req: https_fn.Request) -> https_fn.Response:
     name_stem = _whale_station_stem(station_label, station_id)
     results = []
     for vial_index, vial in enumerate(vials, start=1):
-        tag, content, mimetype, outcome = _build_incubation_vial_file(
+        tag, content, mimetype, suppressed = _build_incubation_vial_file(
             "White Whale", x_m, y_m, depth_m, tray_index, vial_index, vial,
             selected_particle_bins=selected_particle_bins
         )
+        if suppressed:
+            continue  # IncubationsAdmin recorded "failed" for this vial — no file at all
         ext = "csv" if mimetype == "text/csv" else "txt"
         filename = f"{name_stem}_Filtration{filtration_number}_Incubation_{tag}.{ext}"
         try:
             file_id = upload_to_drive_with_retries(
                 GROUP_DRIVE_FOLDERS["WhiteWhale"], filename, content, mimetype=mimetype
             )
-            results.append({"filename": filename, "driveFileId": file_id, "outcome": outcome})
+            results.append({"filename": filename, "driveFileId": file_id})
         except Exception as err:  # noqa: BLE001 - log and continue, same pattern as whale_generate_lcms_spectra
             print(f"Incubation vial upload failed for {filename}: {err}")
-            results.append({"filename": filename, "outcome": outcome, "failed": True})
+            results.append({"filename": filename, "failed": True})
 
     return https_fn.Response(
         json.dumps({"status": "ok", "vials": results}),

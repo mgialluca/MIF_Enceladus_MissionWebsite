@@ -88,11 +88,13 @@ function appendLog(existingLog, message) {
   return [{ message, at: Date.now() }, ...(existingLog || [])].slice(0, 20);
 }
 
-// The whole base-station setup (both the old single-instrument flow and the
-// Incubations carousel) shares one physical station — busy with either kind
-// of run blocks every other setup/analysis action.
+// The base station is only ever busy with a normal single-instrument
+// analysis — submitting an Incubations tray does NOT occupy the station at
+// all (see submitIncubationTray's docstring); it runs in the background,
+// tracked independently per-tray, while the station goes right back to
+// standby for other work.
 function isStationBusy(bs) {
-  return bs?.stationStatus === "analyzing" || bs?.stationStatus === "incubation_running";
+  return bs?.stationStatus === "analyzing";
 }
 
 // ===================== Timer scheduling =====================
@@ -104,6 +106,23 @@ function scheduleTick(atTimestampMs) {
   if (atTimestampMs == null) return;
   const delay = Math.max(0, atTimestampMs - Date.now());
   scheduledTimer = setTimeout(() => { tick().catch(console.error); }, delay);
+}
+
+// Incubation trays run independently of the single station-busy timer above
+// — several trays can be incubating at once while the station itself is
+// free for other work, so each tray gets its own setTimeout rather than
+// sharing scheduledTimer/currentRun.
+const trayTimers = new Map();
+
+function scheduleTrayTick(trayIndex, atTimestampMs) {
+  const existing = trayTimers.get(trayIndex);
+  if (existing) { clearTimeout(existing); trayTimers.delete(trayIndex); }
+  if (atTimestampMs == null) return;
+  const delay = Math.max(0, atTimestampMs - Date.now());
+  trayTimers.set(trayIndex, setTimeout(() => {
+    trayTimers.delete(trayIndex);
+    markTrayTimerElapsed(trayIndex).catch(console.error);
+  }, delay));
 }
 
 // ===================== Setup actions (persist immediately, no timers) =====================
@@ -216,10 +235,6 @@ async function tick() {
     return;
   }
 
-  if (bs.currentRun.type === "incubation") {
-    await markTrayTimerElapsed(bs.currentRun.trayIndex);
-    return;
-  }
   await finishAnalysis(bs);
 }
 
@@ -273,15 +288,19 @@ async function finishAnalysis(bs) {
 
 // ===================== Incubations carousel =====================
 // 5 trays x 12 vials (MISSION_CONFIG.INCUBATION_*), 30 mL/vial drawn from
-// one docked drone's bladder. A tray is "locked" the moment it's submitted
-// — the whole base station is busy, same as any other analysis — and stays
-// locked until BOTH the lock timer elapses (markTrayTimerElapsed, driven by
-// the normal tick()/catchUpBaseStation() machinery via currentRun) AND
-// IncubationsAdmin records every vial's outcome (recordIncubationTrayOutcomes,
-// called from incubations-admin.html). Whichever happens second calls
-// resolveTray(), which atomically claims the tray (claimTrayForGeneration)
-// before generating/uploading anything — without that claim, the timer-side
-// and admin-side paths could both pass their own checks and independently
+// one docked drone's bladder, one reagent per tray (shared by all 12 of its
+// vials — see validSameReagent/reagentAlreadyUsed), no duration limit.
+// Submitting a tray does NOT lock the base station — it starts running in
+// the background (its own independent timer, see scheduleTrayTick) while
+// the station immediately goes back to standby for other work; see
+// Phase1_ReleaseDrones.html's "Incubation Status" tab for the live list of
+// in-flight/complete trays. A tray stays "locked" until BOTH its own lock
+// timer elapses (markTrayTimerElapsed) AND IncubationsAdmin records every
+// vial's outcome (recordIncubationTrayOutcomes, called from
+// incubations-admin.html). Whichever happens second calls resolveTray(),
+// which atomically claims the tray (claimTrayForGeneration) before
+// generating/uploading anything — without that claim, the timer-side and
+// admin-side paths could both pass their own checks and independently
 // generate the same tray twice (the exact double-generation bug found and
 // fixed in WhiteWhale's roulette-engine.js; fixed here from the start).
 
@@ -298,8 +317,19 @@ function validIncubationVial(v) {
     v && v.reagent && v.controlType &&
     v.temperatureC != null && v.temperatureC >= MISSION_CONFIG.INCUBATION_MIN_TEMPERATURE_C
     && v.temperatureC <= MISSION_CONFIG.INCUBATION_MAX_TEMPERATURE_C &&
-    v.durationMinutes > 0 && v.durationMinutes <= MISSION_CONFIG.INCUBATION_MAX_DURATION_MINUTES
+    v.durationMinutes > 0
   );
+}
+
+// A tray is one single reagent — every vial in it must match the first.
+function allSameReagent(vials) {
+  return vials.every((v) => v.reagent === vials[0].reagent);
+}
+
+// A reagent can only be used by one tray per carousel — true once any
+// OTHER (non-"unused") tray in this carousel was submitted with it.
+function reagentAlreadyUsedElsewhere(trays, trayIndex, reagent) {
+  return trays.some((t, i) => i !== trayIndex && t.status !== "unused" && t.vials?.[0]?.reagent === reagent);
 }
 
 /** Submits a fully-configured tray in one shot — vials is the full
@@ -309,8 +339,9 @@ function validIncubationVial(v) {
  * Firestore as it was filled in used to mean the live listener's own
  * re-render could rebuild the form mid-edit and wipe out whatever hadn't
  * been committed yet in OTHER fields). Draws VIALS_PER_TRAY*VIAL_VOLUME_ML
- * mL from the currently selected drone and locks the whole station for the
- * scaled duration of its longest vial. */
+ * mL from the currently selected drone immediately, then runs independently
+ * in the background (see scheduleTrayTick) — this does NOT occupy the base
+ * station at all; it's free for other work right away. */
 export async function submitIncubationTray(trayIndex, vials) {
   await ensureIncubationCarousel();
   const bs = await getBaseStation();
@@ -321,7 +352,13 @@ export async function submitIncubationTray(trayIndex, vials) {
   const tray = bs.incubationCarousel.trays[trayIndex];
   if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
   if (!Array.isArray(vials) || vials.length !== VIALS_PER_TRAY || !vials.every(validIncubationVial)) {
-    throw new Error(`Configure all ${VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 and <=72h) before submitting.`);
+    throw new Error(`Configure all ${VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 min) before submitting.`);
+  }
+  if (!allSameReagent(vials)) {
+    throw new Error("Every vial in a tray must use the same reagent.");
+  }
+  if (reagentAlreadyUsedElsewhere(bs.incubationCarousel.trays, trayIndex, vials[0].reagent)) {
+    throw new Error(`${vials[0].reagent} has already been used by another tray in this carousel.`);
   }
 
   const requiredL = (VIALS_PER_TRAY * VIAL_VOLUME_ML) / 1000;
@@ -357,11 +394,9 @@ export async function submitIncubationTray(trayIndex, vials) {
   const remaining = await applyDroneSampleUpdate(GROUP, fundingDroneId, requiredL);
 
   const patch = {
-    stationStatus: "incubation_running",
-    currentRun: { type: "incubation", trayIndex, startedAt: now, endsAt },
     statusLog: appendLog(
       bs.statusLog,
-      `Incubation Tray ${trayIndex + 1} started on ${fundingDroneId} — ${VIALS_PER_TRAY} vials, ${requiredL} L.`
+      `Incubation Tray ${trayIndex + 1} started on ${fundingDroneId} — ${VIALS_PER_TRAY} vials, ${requiredL} L. See Incubation Status for progress.`
     )
   };
   if (remaining != null && remaining <= DEPLETED_EPSILON) {
@@ -369,7 +404,7 @@ export async function submitIncubationTray(trayIndex, vials) {
     patch.selectedDroneId = null;
   }
   await saveBaseStation(patch);
-  scheduleTick(endsAt);
+  scheduleTrayTick(trayIndex, endsAt);
 }
 
 async function markTrayTimerElapsed(trayIndex) {
@@ -426,10 +461,14 @@ async function claimTrayForGeneration(trayIndex) {
   }
 }
 
-/** Generates+uploads all 12 vial files and releases the station. Callable
- * from either trigger (the lock timer, via markTrayTimerElapsed, or
- * IncubationsAdmin, via recordIncubationTrayOutcomes) — safe to call from
- * both; claimTrayForGeneration ensures only the first caller proceeds. */
+/** Generates+uploads this tray's vial files (one upload per non-suppressed
+ * vial — an IncubationsAdmin-recorded "failed" produces no file at all, see
+ * incubations.py). Callable from either trigger (the lock timer, via
+ * markTrayTimerElapsed, or IncubationsAdmin, via
+ * recordIncubationTrayOutcomes) — safe to call from both;
+ * claimTrayForGeneration ensures only the first caller proceeds. Doesn't
+ * touch stationStatus/currentRun at all — submitting a tray never occupied
+ * the station in the first place (see submitIncubationTray). */
 export async function resolveTray(trayIndex) {
   const tray = await claimTrayForGeneration(trayIndex);
   if (!tray) return;
@@ -458,23 +497,21 @@ export async function resolveTray(trayIndex) {
     anyFailed = true;
   }
 
-  await updateTray(trayIndex, { status: "complete", filesGenerated: true, results });
-
-  const freshBs = await getBaseStation();
-  const label = `Incubation Tray ${trayIndex + 1}`;
-  const log = appendLog(
-    freshBs.statusLog,
-    anyFailed
-      ? `${label} complete with some upload failures — see Drive.`
-      : `${label} complete — ${results.length} vial files uploaded.`
-  );
-
-  const patch = { stationStatus: "standby", currentRun: null, statusLog: log };
-  const stillDocked = await getDroneSnapshot(GROUP, tray.fundingDroneId);
-  if (freshBs.selectedDroneId === tray.fundingDroneId && (!stillDocked || stillDocked.status !== "docked_to_base")) {
-    patch.selectedDroneId = null;
+  try {
+    await updateTray(trayIndex, { status: "complete", filesGenerated: true, results });
+    const freshBs = await getBaseStation();
+    const label = `Incubation Tray ${trayIndex + 1}`;
+    await saveBaseStation({
+      statusLog: appendLog(
+        freshBs?.statusLog,
+        anyFailed
+          ? `${label} complete with some upload failures — see Drive.`
+          : `${label} complete — files available in Drive.`
+      )
+    });
+  } catch (err) {
+    console.error(`Failed to finalize HIVE incubation tray ${trayIndex} after generation`, err);
   }
-  await saveBaseStation(patch);
 }
 
 /** Defensive catch-up for incubations-admin.html: if a tray is still
@@ -492,7 +529,22 @@ export async function catchUpIncubationTray(trayIndex) {
 
 export async function catchUpBaseStation() {
   const bs = await getBaseStation();
-  if (!bs || !isStationBusy(bs) || !bs.currentRun) return;
+  if (!bs) return;
+
+  // Incubation trays run on their own independent timers (see
+  // scheduleTrayTick) — catch each pending one up separately from the
+  // station-busy flow below, since the station itself may be idle while
+  // several trays are still incubating in the background.
+  (bs.incubationCarousel?.trays || []).forEach((tray, trayIndex) => {
+    if (tray.status !== "locked" || tray.timerElapsed) return;
+    if (Date.now() >= tray.lockEndsAt) {
+      markTrayTimerElapsed(trayIndex).catch(console.error);
+    } else {
+      scheduleTrayTick(trayIndex, tray.lockEndsAt);
+    }
+  });
+
+  if (!isStationBusy(bs) || !bs.currentRun) return;
 
   if (Date.now() >= bs.currentRun.endsAt) {
     await tick();

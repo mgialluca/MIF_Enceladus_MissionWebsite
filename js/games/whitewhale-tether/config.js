@@ -114,23 +114,35 @@ export const TETHER_CONFIG = {
   REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine", "14C-DL-glycine"],
 
   // --- Incubations carousel (5 trays x 12 vials, 30 mL/vial) — see
-  // incubation-engine.js. Every vial draws from the "Dissolved Water
+  // advanced-station-engine.js. Every vial draws from the "Dissolved Water
   // Fraction" bucket — the CURRENT sample's total filtered volume, not a
-  // specific particle size bin — but a Standard (non-control) vial also
-  // needs the tray's own chosen size buckets to include all of
-  // INCUBATION_STANDARD_REQUIRED_BINS, or it auto-fails regardless of what
-  // IncubationsAdmin records. Must match incubations.py's constants by hand.
+  // specific particle size bin — but a Sample vial also needs the tray's
+  // own chosen size buckets to include all of
+  // INCUBATION_SAMPLE_REQUIRED_BINS, or it auto-fails regardless of what
+  // IncubationsAdmin records. A tray is one single reagent for all 12
+  // vials, and a reagent can only be used by one tray per station. Must
+  // match incubations.py's constants by hand.
   INCUBATION_TRAYS_PER_CAROUSEL: 5,
   INCUBATION_VIALS_PER_TRAY: 12,
   INCUBATION_VIAL_VOLUME_ML: 30,
-  INCUBATION_MAX_DURATION_MINUTES: 72 * 60,
+  // No upper bound on duration anymore — the source data plateaus by 72h
+  // and anything past that just continues the plateau with jitter (see
+  // incubations.py's _load_and_process). Kept here only for display.
+  INCUBATION_SOURCE_DATA_MAX_MINUTES: 72 * 60,
   INCUBATION_MIN_TEMPERATURE_C: 0,
   INCUBATION_MAX_TEMPERATURE_C: 100,
-  INCUBATION_CONTROL_TYPES: ["standard", "positive", "negative"],
-  INCUBATION_STANDARD_REQUIRED_BINS: ["<0.5um", "0.5-1um", "1-5um"],
+  // value = what's stored/sent to the backend; label = what the
+  // participant sees ("sample" stays an internal/filename-facing name
+  // since it's not hidden info — only the outcome is hidden).
+  INCUBATION_CONTROL_TYPES: [
+    { value: "positive", label: "Positive Control" },
+    { value: "negative", label: "Negative Control" },
+    { value: "sample", label: "Sample" }
+  ],
+  INCUBATION_SAMPLE_REQUIRED_BINS: ["<0.5um", "0.5-1um", "1-5um"],
   // Lock duration = (the longest vial's requested minutes) x this ratio —
   // 0 for development; raise it for a real workshop once a real per-minute
-  // scale is decided (see incubation-engine.js's trayLockSeconds()).
+  // scale is decided (see advanced-station-engine.js's submitIncubationTray()).
   INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE: 0,
 
   FLOW_CYTOMETER_URL:

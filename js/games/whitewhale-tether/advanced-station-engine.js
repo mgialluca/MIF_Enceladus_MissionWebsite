@@ -95,6 +95,26 @@ function scheduleTick(atTimestampMs) {
   scheduledTimer = setTimeout(() => { tick().catch(console.error); }, delay);
 }
 
+// Incubation trays run independently of the single group-lock timer above
+// — a tray's lock timer no longer holds the group lock at all (see
+// submitIncubationTray's docstring), and several trays across several
+// stations can be incubating at once, so each tray gets its own setTimeout
+// keyed by `${stationId}:${trayIndex}` rather than sharing
+// scheduledTimer/currentRun.
+const trayTimers = new Map();
+
+function scheduleTrayTick(stationId, trayIndex, atTimestampMs) {
+  const key = `${stationId}:${trayIndex}`;
+  const existing = trayTimers.get(key);
+  if (existing) { clearTimeout(existing); trayTimers.delete(key); }
+  if (atTimestampMs == null) return;
+  const delay = Math.max(0, atTimestampMs - Date.now());
+  trayTimers.set(key, setTimeout(() => {
+    trayTimers.delete(key);
+    markTrayTimerElapsed(stationId, trayIndex).catch(console.error);
+  }, delay));
+}
+
 // ===================== Begin Filtration =====================
 
 /**
@@ -398,10 +418,6 @@ async function tick() {
     await finishFacsSorting(adv, run, station, t);
     return;
   }
-  if (run.type === "incubation") {
-    await markTrayTimerElapsed(run.stationId, run.trayIndex);
-    return;
-  }
   await finishAnalysis(adv, run, station, t);
 }
 
@@ -596,12 +612,19 @@ export async function releaseOrContinueStation(sizeBinsUsed, log, stationLabel) 
 // 5 trays x 12 vials per station (TETHER_CONFIG.INCUBATION_*), 30 mL/vial —
 // drawn from the Dissolved Water Fraction budget (the current sample's
 // requestedVolumeL, minus incubationVolumeUsedL already spent) rather than
-// a specific particle size bin. A Standard (non-control) vial also needs
-// the tray's own selected size bins to cover the bottom 3 particle buckets
-// (incubations.py enforces this; see TETHER_CONFIG.INCUBATION_STANDARD_
-// REQUIRED_BINS) or it auto-fails regardless of what IncubationsAdmin
-// records. Otherwise this mirrors base-station-engine.js's carousel
-// exactly — see that file's own docstring for the two-trigger (timer +
+// a specific particle size bin. One reagent per tray (shared by all 12
+// vials — see validSameReagent/reagentAlreadyUsed), and a reagent can only
+// be used once per station. A Sample vial also needs the tray's own
+// selected size bins to cover the bottom 3 particle buckets (incubations.py
+// enforces this; see TETHER_CONFIG.INCUBATION_SAMPLE_REQUIRED_BINS) or it
+// auto-fails regardless of what IncubationsAdmin records. No duration
+// limit. Submitting a tray does NOT hold the group lock — it releases
+// immediately (releaseOrContinueStation, same as finishing any other
+// instrument) while the tray itself keeps running independently in the
+// background (its own timer, see scheduleTrayTick); see
+// Phase1_DeployTether.html's "Incubation Status" tab for the live list of
+// in-flight/complete trays. Otherwise this mirrors base-station-engine.js's
+// carousel — see that file's own docstring for the two-trigger (timer +
 // admin) resolution design and why claimIncubationTrayForGeneration() must
 // be a transaction.
 
@@ -610,8 +633,19 @@ function validIncubationVial(v) {
     v && v.reagent && v.controlType &&
     v.temperatureC != null && v.temperatureC >= TETHER_CONFIG.INCUBATION_MIN_TEMPERATURE_C
     && v.temperatureC <= TETHER_CONFIG.INCUBATION_MAX_TEMPERATURE_C &&
-    v.durationMinutes > 0 && v.durationMinutes <= TETHER_CONFIG.INCUBATION_MAX_DURATION_MINUTES
+    v.durationMinutes > 0
   );
+}
+
+// A tray is one single reagent — every vial in it must match the first.
+function allSameReagent(vials) {
+  return vials.every((v) => v.reagent === vials[0].reagent);
+}
+
+// A reagent can only be used by one tray per station — true once any OTHER
+// (non-"unused") tray in this station's carousel was submitted with it.
+function reagentAlreadyUsedElsewhere(trays, trayIndex, reagent) {
+  return trays.some((t, i) => i !== trayIndex && t.status !== "unused" && t.vials?.[0]?.reagent === reagent);
 }
 
 /** Submits a fully-configured tray in one shot — vials is the full
@@ -622,8 +656,9 @@ function validIncubationVial(v) {
  * own re-render could rebuild the form mid-edit and wipe out whatever
  * hadn't been committed yet in OTHER fields). Draws
  * VIALS_PER_TRAY*VIAL_VOLUME_ML mL from the Dissolved Water Fraction budget
- * and locks the whole group for the scaled duration of its longest vial —
- * same lock as Flow Cytometer/FACS/analysis/LCMS Spectra's roulette wait. */
+ * immediately, then releases the group lock right away (as if the
+ * instrument run had already finished) — the tray itself keeps running
+ * independently in the background (see scheduleTrayTick). */
 export async function submitIncubationTray(trayIndex, vials) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") {
@@ -646,8 +681,14 @@ export async function submitIncubationTray(trayIndex, vials) {
   if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
   if (!Array.isArray(vials) || vials.length !== TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY || !vials.every(validIncubationVial)) {
     throw new Error(
-      `Configure all ${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 and <=72h) before submitting.`
+      `Configure all ${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 min) before submitting.`
     );
+  }
+  if (!allSameReagent(vials)) {
+    throw new Error("Every vial in a tray must use the same reagent.");
+  }
+  if (reagentAlreadyUsedElsewhere(station.incubationCarousel.trays, trayIndex, vials[0].reagent)) {
+    throw new Error(`${vials[0].reagent} has already been used by another tray at this station.`);
   }
 
   const requiredL = (TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY * TETHER_CONFIG.INCUBATION_VIAL_VOLUME_ML) / 1000;
@@ -664,8 +705,9 @@ export async function submitIncubationTray(trayIndex, vials) {
   const lockSeconds = longestMinutes * TETHER_CONFIG.INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE;
   const endsAt = now + lockSeconds * 1000;
   const particleBins = selectedBins.map((b) => SIZE_BIN_PARTICLE_KEY[b]).filter(Boolean);
+  const stationId = adv.lockedStationId;
 
-  await updateStationIncubationTray(adv.lockedStationId, trayIndex, {
+  await updateStationIncubationTray(stationId, trayIndex, {
     status: "locked",
     vials: vials.map((v) => ({ ...v, outcome: null })),
     selectedParticleBins: particleBins,
@@ -683,20 +725,15 @@ export async function submitIncubationTray(trayIndex, vials) {
   });
 
   const sizeBinsUsed = [...new Set([...(adv.sizeBinsUsed || []), ...selectedBins])];
-  await saveAdvanced({
-    phase: "incubation_running",
-    sizeBinsUsed,
-    selectedSizeBins: [],
-    selectedInstrument: null,
-    incubationVolumeUsedL: usedL + requiredL,
-    currentRun: { type: "incubation", stationId: adv.lockedStationId, trayIndex, startedAt: now, endsAt },
-    statusLog: appendLog(
-      adv.statusLog,
-      `Incubation Tray ${trayIndex + 1} started at ${station.label} — ` +
-      `${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials, ${requiredL} L from Dissolved Water Fraction.`
-    )
-  });
-  scheduleTick(endsAt);
+  const log = appendLog(
+    adv.statusLog,
+    `Incubation Tray ${trayIndex + 1} started at ${station.label} — ` +
+    `${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials, ${requiredL} L from Dissolved Water Fraction. ` +
+    `See Incubation Status for progress.`
+  );
+  await saveAdvanced({ incubationVolumeUsedL: usedL + requiredL });
+  await releaseOrContinueStation(sizeBinsUsed, log, station.label);
+  scheduleTrayTick(stationId, trayIndex, endsAt);
 }
 
 async function markTrayTimerElapsed(stationId, trayIndex) {
@@ -735,11 +772,14 @@ export async function recordIncubationTrayOutcomes(stationId, trayIndex, outcome
   }
 }
 
-/** Generates+uploads all 12 vial files and releases the group lock.
- * Callable from either trigger (the lock timer, via markTrayTimerElapsed,
- * or IncubationsAdmin, via recordIncubationTrayOutcomes) — safe to call
- * from both; claimIncubationTrayForGeneration ensures only the first
- * caller proceeds. */
+/** Generates+uploads this tray's vial files (one upload per non-suppressed
+ * vial — an IncubationsAdmin-recorded "failed" produces no file at all, see
+ * incubations.py). Callable from either trigger (the lock timer, via
+ * markTrayTimerElapsed, or IncubationsAdmin, via
+ * recordIncubationTrayOutcomes) — safe to call from both;
+ * claimIncubationTrayForGeneration ensures only the first caller proceeds.
+ * Doesn't touch the group lock at all — submitIncubationTray already
+ * released it immediately on submission. */
 export async function resolveTray(stationId, trayIndex) {
   const tray = await claimIncubationTrayForGeneration(stationId, trayIndex);
   if (!tray) return;
@@ -773,17 +813,21 @@ export async function resolveTray(stationId, trayIndex) {
     anyFailed = true;
   }
 
-  await updateStationIncubationTray(stationId, trayIndex, { status: "complete", filesGenerated: true, results });
-
-  const adv = await getAdvanced();
-  const label = `Incubation Tray ${trayIndex + 1}`;
-  const log = appendLog(
-    adv?.statusLog,
-    anyFailed
-      ? `${label} complete with some upload failures — see Drive.`
-      : `${label} complete — ${results.length} vial files uploaded.`
-  );
-  await releaseOrContinueStation(adv?.sizeBinsUsed || [], log, tray.stationLabel || stationId);
+  try {
+    await updateStationIncubationTray(stationId, trayIndex, { status: "complete", filesGenerated: true, results });
+    const adv = await getAdvanced();
+    const label = `Incubation Tray ${trayIndex + 1}`;
+    await saveAdvanced({
+      statusLog: appendLog(
+        adv?.statusLog,
+        anyFailed
+          ? `${label} complete with some upload failures — see Drive.`
+          : `${label} complete — files available in Drive.`
+      )
+    });
+  } catch (err) {
+    console.error(`Failed to finalize WhiteWhale incubation tray ${stationId}/${trayIndex} after generation`, err);
+  }
 }
 
 /** Defensive catch-up for incubations-admin.html: if a tray is still
@@ -799,7 +843,27 @@ export async function catchUpIncubationTray(stationId, trayIndex) {
 
 // ===================== Load-time catch-up + live updates =====================
 
+/** Catches up every pending incubation tray across every station — each
+ * runs on its own independent timer (see scheduleTrayTick) now that
+ * submitting a tray no longer holds the group lock, so there can be several
+ * in flight across several stations at once, unrelated to adv.currentRun. */
+async function catchUpIncubationTimers() {
+  const t = await getTetherSnapshot();
+  (t?.stations || []).forEach((station) => {
+    (station.incubationCarousel?.trays || []).forEach((tray, trayIndex) => {
+      if (tray.status !== "locked" || tray.timerElapsed) return;
+      if (Date.now() >= tray.lockEndsAt) {
+        markTrayTimerElapsed(station.id, trayIndex).catch(console.error);
+      } else {
+        scheduleTrayTick(station.id, trayIndex, tray.lockEndsAt);
+      }
+    });
+  });
+}
+
 export async function catchUpAdvancedStation() {
+  await catchUpIncubationTimers();
+
   const adv = await getAdvanced();
   if (!adv || !adv.currentRun) return;
 
