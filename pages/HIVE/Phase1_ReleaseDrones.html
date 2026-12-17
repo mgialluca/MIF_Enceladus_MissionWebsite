@@ -528,7 +528,7 @@
     <!-- ===================== Incubations carousel popup ===================== -->
     <dialog id="incubation-dialog" class="incubation-dialog">
         <h2>Incubations Carousel — <span id="incubation-drone-label"></span></h2>
-        <p class="incubation-hint">5 trays, 12 vials each. Configure every vial, then submit the whole tray at once — each tray may only be used once.</p>
+        <p class="incubation-hint">5 trays, 12 vials each. Temperature can be set anywhere from 0&ndash;100&deg;C, and duration anywhere up to 72 hours. Configure every vial, then submit the whole tray at once — each tray may only be used once.</p>
         <div class="incubation-tray-row" id="incubation-tray-buttons"></div>
         <div id="incubation-tray-detail"></div>
         <div class="incubation-dialog-actions">
@@ -554,7 +554,7 @@
       import {
         selectDrone, setVolumeToAnalyze, setInstrument,
         analyzeSample, returnToOcean, catchUpBaseStation, listenToBaseStation,
-        configureIncubationVial, submitIncubationTray
+        submitIncubationTray, ensureIncubationCarousel, getBaseStation
       } from "../../js/games/hive-drone-explorer/base-station-engine.js";
 
       const GROUP = "HIVE";
@@ -801,7 +801,7 @@
 
       const bsIncubationRow = document.getElementById("bs-incubation-row");
       document.getElementById("bs-open-incubation-btn").addEventListener("click", () => {
-        openIncubationDialog();
+        openIncubationDialog().catch(console.error);
       });
 
       // Notes panel: static list, built once from config.
@@ -958,9 +958,14 @@
       }
 
       // ===================== Incubations carousel dialog =====================
-      // openTrayIndex is local, client-side-only UI state (which tray is
-      // currently expanded) — never persisted; configuration itself lives
-      // entirely in Firestore via configureIncubationVial/submitIncubationTray.
+      // openTrayIndex and draftVials are both local, client-side-only UI
+      // state — nothing is written to Firestore until "Submit Tray". An
+      // earlier version wrote each vial to Firestore as soon as that one
+      // row was fully filled in; the live listener's own re-render then
+      // rebuilt the whole form from that (still-partial) Firestore state
+      // any time it fired, wiping out whatever had been typed into OTHER
+      // rows that hadn't been completed yet. Collecting everything locally
+      // and submitting the whole tray in one call avoids that entirely.
       const incubationDialogEl = document.getElementById("incubation-dialog");
       const incubationDroneLabelEl = document.getElementById("incubation-drone-label");
       const incubationTrayButtonsEl = document.getElementById("incubation-tray-buttons");
@@ -968,19 +973,29 @@
       const incubationSubmitBtn = document.getElementById("incubation-submit-btn");
       const incubationFeedbackEl = document.getElementById("incubation-feedback");
       let openTrayIndex = null;
+      let draftVials = null;          // array of draft vial objects for the open "unused" tray, or null
+      let draftBuiltForTray = null;   // which trayIndex draftVials/the form was last built for
 
       function incubationShowFeedback(message, isError) {
         incubationFeedbackEl.textContent = message;
         incubationFeedbackEl.className = "feedback-msg" + (isError ? " error" : " success");
       }
 
-      function openIncubationDialog() {
+      async function openIncubationDialog() {
         openTrayIndex = null;
+        draftVials = null;
+        draftBuiltForTray = null;
         incubationFeedbackEl.textContent = "";
         incubationFeedbackEl.className = "feedback-msg";
         incubationDroneLabelEl.textContent = baseStationState?.selectedDroneId || "";
-        renderIncubationDialog();
         incubationDialogEl.showModal();
+        // Backfills incubationCarousel for a base-station doc that predates
+        // the Incubations feature (see ensureIncubationCarousel's docstring)
+        // — re-fetch directly rather than wait for the live listener, so
+        // the dialog doesn't render against stale (carousel-less) state.
+        await ensureIncubationCarousel();
+        baseStationState = await getBaseStation();
+        renderIncubationDialog();
       }
       document.getElementById("incubation-close-btn").addEventListener("click", () => {
         incubationDialogEl.close();
@@ -993,58 +1008,62 @@
         complete: "Complete"
       };
 
-      function trayConfiguredCount(tray) {
-        return (tray.vials || []).filter((v) => v).length;
+      function emptyDraftVial() {
+        return { reagent: "", controlType: "", temperatureC: "", durationRaw: "", durationUnit: "hours" };
+      }
+      function draftVialComplete(v) {
+        return !!(v.reagent && v.controlType && v.temperatureC !== "" && v.durationRaw !== "");
+      }
+      function updateIncubationSubmitState() {
+        incubationSubmitBtn.disabled = !draftVials || !draftVials.every(draftVialComplete);
       }
 
-      function renderIncubationTrayDetail(tray, trayIndex) {
-        if (tray.status !== "unused") {
-          const outcomeLines = (tray.vials || [])
-            .map((v, i) => `Vial ${i + 1}: ${v?.reagent || "—"} / ${v?.controlType || "—"} — outcome: ${v?.outcome || "pending"}`)
-            .join("<br>");
-          const resultLines = tray.results
-            ? tray.results.map((r) => `${r.filename}${r.failed ? " (upload failed)" : ""}`).join("<br>")
-            : "";
-          incubationTrayDetailEl.innerHTML = `
-            <p><strong>Status:</strong> ${TRAY_STATUS_LABEL[tray.status] || tray.status}</p>
-            <p>${outcomeLines}</p>
-            ${resultLines ? `<p><strong>Files:</strong><br>${resultLines}</p>` : ""}
-          `;
-          incubationSubmitBtn.disabled = true;
-          return;
-        }
+      // Read-only summary for a tray that's already locked/generating/complete.
+      function renderIncubationTrayDetail(tray) {
+        const outcomeLines = (tray.vials || [])
+          .map((v, i) => `Vial ${i + 1}: ${v?.reagent || "—"} / ${v?.controlType || "—"} — outcome: ${v?.outcome || "pending"}`)
+          .join("<br>");
+        const resultLines = tray.results
+          ? tray.results.map((r) => `${r.filename}${r.failed ? " (upload failed)" : ""}`).join("<br>")
+          : "";
+        incubationTrayDetailEl.innerHTML = `
+          <p><strong>Status:</strong> ${TRAY_STATUS_LABEL[tray.status] || tray.status}</p>
+          <p>${outcomeLines}</p>
+          ${resultLines ? `<p><strong>Files:</strong><br>${resultLines}</p>` : ""}
+        `;
+        incubationSubmitBtn.disabled = true;
+      }
 
-        const rows = tray.vials.map((vial, vialIndex) => {
-          const unit = vial?._durationUnit || "hours";
-          const displayValue = vial
-            ? (unit === "hours" ? vial.durationMinutes / 60 : vial.durationMinutes)
-            : "";
-          return `
-            <tr data-vial="${vialIndex}">
-              <td>${vialIndex + 1}</td>
-              <td>
-                <select class="vial-reagent">
-                  <option value="">— choose —</option>
-                  ${MISSION_CONFIG.REAGENTS.map((r) => `<option value="${r}" ${vial?.reagent === r ? "selected" : ""}>${r}</option>`).join("")}
-                </select>
-              </td>
-              <td>
-                <select class="vial-control-type">
-                  <option value="">— choose —</option>
-                  ${MISSION_CONFIG.INCUBATION_CONTROL_TYPES.map((c) => `<option value="${c}" ${vial?.controlType === c ? "selected" : ""}>${c}</option>`).join("")}
-                </select>
-              </td>
-              <td><input type="number" class="vial-temp" min="${MISSION_CONFIG.INCUBATION_MIN_TEMPERATURE_C}" max="${MISSION_CONFIG.INCUBATION_MAX_TEMPERATURE_C}" step="any" value="${vial?.temperatureC ?? ""}"></td>
-              <td class="duration-cell">
-                <input type="number" class="vial-duration" min="0" step="any" value="${displayValue}">
-                <select class="vial-duration-unit">
-                  <option value="minutes" ${unit === "minutes" ? "selected" : ""}>min</option>
-                  <option value="hours" ${unit === "hours" ? "selected" : ""}>hr</option>
-                </select>
-              </td>
-            </tr>
-          `;
-        }).join("");
+      // Builds the editable vial-configuration form ONCE per tray-open —
+      // never rebuilt while the user is mid-edit (see the module comment
+      // above). Each field writes directly into draftVials[vialIndex] on
+      // input; nothing is sent to Firestore here.
+      function buildEditableVialTable(trayIndex) {
+        const rows = draftVials.map((v, vialIndex) => `
+          <tr data-vial="${vialIndex}">
+            <td>${vialIndex + 1}</td>
+            <td>
+              <select class="vial-reagent">
+                <option value="">— choose —</option>
+                ${MISSION_CONFIG.REAGENTS.map((r) => `<option value="${r}" ${v.reagent === r ? "selected" : ""}>${r}</option>`).join("")}
+              </select>
+            </td>
+            <td>
+              <select class="vial-control-type">
+                <option value="">— choose —</option>
+                ${MISSION_CONFIG.INCUBATION_CONTROL_TYPES.map((c) => `<option value="${c}" ${v.controlType === c ? "selected" : ""}>${c}</option>`).join("")}
+              </select>
+            </td>
+            <td><input type="number" class="vial-temp" min="${MISSION_CONFIG.INCUBATION_MIN_TEMPERATURE_C}" max="${MISSION_CONFIG.INCUBATION_MAX_TEMPERATURE_C}" step="any" value="${v.temperatureC}"></td>
+            <td class="duration-cell">
+              <input type="number" class="vial-duration" min="0" step="any" value="${v.durationRaw}">
+              <select class="vial-duration-unit">
+                <option value="minutes" ${v.durationUnit === "minutes" ? "selected" : ""}>min</option>
+                <option value="hours" ${v.durationUnit === "hours" ? "selected" : ""}>hr</option>
+              </select>
+            </td>
+          </tr>
+        `).join("");
 
         incubationTrayDetailEl.innerHTML = `
           <table class="incubation-vial-table">
@@ -1055,23 +1074,20 @@
 
         incubationTrayDetailEl.querySelectorAll("tr[data-vial]").forEach((tr) => {
           const vialIndex = Number(tr.dataset.vial);
-          const commit = () => {
-            const reagent = tr.querySelector(".vial-reagent").value;
-            const controlType = tr.querySelector(".vial-control-type").value;
-            const temperatureC = Number(tr.querySelector(".vial-temp").value);
-            const unit = tr.querySelector(".vial-duration-unit").value;
-            const durationRaw = Number(tr.querySelector(".vial-duration").value);
-            if (!reagent || !controlType || tr.querySelector(".vial-temp").value === "" || !durationRaw) return;
-            const durationMinutes = unit === "hours" ? durationRaw * 60 : durationRaw;
-            if (durationMinutes > MISSION_CONFIG.INCUBATION_MAX_DURATION_MINUTES) return;
-            configureIncubationVial(trayIndex, vialIndex, { reagent, controlType, temperatureC, durationMinutes, _durationUnit: unit })
-              .then(() => renderIncubationDialog())
-              .catch((err) => incubationShowFeedback(err.message, true));
+          const sync = () => {
+            draftVials[vialIndex] = {
+              reagent: tr.querySelector(".vial-reagent").value,
+              controlType: tr.querySelector(".vial-control-type").value,
+              temperatureC: tr.querySelector(".vial-temp").value,
+              durationRaw: tr.querySelector(".vial-duration").value,
+              durationUnit: tr.querySelector(".vial-duration-unit").value
+            };
+            updateIncubationSubmitState();
           };
-          tr.querySelectorAll("select, input").forEach((el) => el.addEventListener("change", commit));
+          tr.querySelectorAll("select, input").forEach((el) => el.addEventListener("input", sync));
         });
 
-        incubationSubmitBtn.disabled = trayConfiguredCount(tray) < MISSION_CONFIG.INCUBATION_VIALS_PER_TRAY;
+        updateIncubationSubmitState();
       }
 
       function renderIncubationDialog() {
@@ -1079,13 +1095,15 @@
         const carousel = baseStationState?.incubationCarousel;
         if (!carousel) return;
 
+        // The tray-picker row is cheap and has nothing a participant could
+        // be mid-typing into — safe to rebuild on every snapshot update.
         incubationTrayButtonsEl.innerHTML = "";
         carousel.trays.forEach((tray, i) => {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "incubation-tray-btn" + (openTrayIndex === i ? " active" : "");
           const statusText = tray.status === "unused"
-            ? `${trayConfiguredCount(tray)}/${MISSION_CONFIG.INCUBATION_VIALS_PER_TRAY} configured`
+            ? (openTrayIndex === i && draftVials ? `${draftVials.filter(draftVialComplete).length}/${MISSION_CONFIG.INCUBATION_VIALS_PER_TRAY} configured` : "Available")
             : TRAY_STATUS_LABEL[tray.status] || tray.status;
           btn.textContent = `Tray ${i + 1} — ${statusText}`;
           btn.addEventListener("click", () => { openTrayIndex = i; renderIncubationDialog(); });
@@ -1097,14 +1115,36 @@
           incubationSubmitBtn.disabled = true;
           return;
         }
-        renderIncubationTrayDetail(carousel.trays[openTrayIndex], openTrayIndex);
+
+        const tray = carousel.trays[openTrayIndex];
+        if (tray.status !== "unused") {
+          renderIncubationTrayDetail(tray);
+          draftBuiltForTray = null; // force a fresh build if they later open a different, "unused" tray
+          return;
+        }
+
+        // Only (re)build the editable form the first time this tray is
+        // opened — see the module comment at the top of this section.
+        if (draftBuiltForTray !== openTrayIndex) {
+          draftVials = Array.from({ length: MISSION_CONFIG.INCUBATION_VIALS_PER_TRAY }, emptyDraftVial);
+          buildEditableVialTable(openTrayIndex);
+          draftBuiltForTray = openTrayIndex;
+        } else {
+          updateIncubationSubmitState();
+        }
       }
 
       incubationSubmitBtn.addEventListener("click", async () => {
         incubationFeedbackEl.textContent = "";
         incubationFeedbackEl.className = "feedback-msg";
         try {
-          await submitIncubationTray(openTrayIndex);
+          const vials = draftVials.map((v) => ({
+            reagent: v.reagent,
+            controlType: v.controlType,
+            temperatureC: Number(v.temperatureC),
+            durationMinutes: v.durationUnit === "hours" ? Number(v.durationRaw) * 60 : Number(v.durationRaw)
+          }));
+          await submitIncubationTray(openTrayIndex, vials);
           incubationShowFeedback("Tray submitted.", false);
           incubationDialogEl.close();
         } catch (err) {

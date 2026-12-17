@@ -84,6 +84,27 @@ export function initialStations() {
   }));
 }
 
+/**
+ * Backfills incubationCarousel for a station that existed before the
+ * Incubations feature shipped — a tether/state doc created before that
+ * change never got the new per-station field just because initialStations()
+ * changed. Called before anything reads or writes a station's
+ * incubationCarousel, so a pre-existing session's doc self-heals the first
+ * time someone opens the carousel instead of silently rendering empty /
+ * throwing on a `.trays` read of undefined.
+ */
+export async function ensureStationIncubationCarousel(stationId) {
+  const t = await getTether();
+  if (!t) return;
+  const station = t.stations.find((s) => s.id === stationId);
+  if (station && !station.incubationCarousel) {
+    const stations = t.stations.map((s) =>
+      s.id === stationId ? { ...s, incubationCarousel: initialIncubationCarousel() } : s
+    );
+    await saveTether({ stations });
+  }
+}
+
 export function initialTetherState() {
   return {
     scanStartedAt: null,

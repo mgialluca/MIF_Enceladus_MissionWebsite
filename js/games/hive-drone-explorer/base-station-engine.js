@@ -67,6 +67,22 @@ function initialBaseStationState() {
   };
 }
 
+/**
+ * Backfills incubationCarousel for a base-station doc that existed before
+ * the Incubations feature shipped (reset_group/selectDrone's fresh-doc path
+ * already includes it; a doc created before that change never got the new
+ * field just because the initializer changed). Called before anything
+ * reads or writes incubationCarousel, so a pre-existing session's doc
+ * self-heals the first time someone opens the carousel instead of silently
+ * rendering empty / throwing on a `.trays` read of undefined.
+ */
+export async function ensureIncubationCarousel() {
+  const bs = await getBaseStation();
+  if (bs && !bs.incubationCarousel) {
+    await saveBaseStation({ incubationCarousel: initialIncubationCarousel() });
+  }
+}
+
 // Newest-first, capped to the most recent 20 — matches the scrollable log's display order.
 function appendLog(existingLog, message) {
   return [{ message, at: Date.now() }, ...(existingLog || [])].slice(0, 20);
@@ -277,21 +293,26 @@ async function updateTray(trayIndex, fields) {
   return trays[trayIndex];
 }
 
-/** Writes one vial's configuration into a not-yet-submitted tray. */
-export async function configureIncubationVial(trayIndex, vialIndex, vialConfig) {
-  const bs = await getBaseStation();
-  if (isStationBusy(bs)) throw new Error("Cannot configure a tray while a run is in progress.");
-  const tray = bs?.incubationCarousel?.trays?.[trayIndex];
-  if (!tray || tray.status !== "unused") throw new Error("This tray is not available to configure.");
-
-  const vials = tray.vials.map((v, i) => (i === vialIndex ? { ...vialConfig, outcome: null } : v));
-  await updateTray(trayIndex, { vials });
+function validIncubationVial(v) {
+  return !!(
+    v && v.reagent && v.controlType &&
+    v.temperatureC != null && v.temperatureC >= MISSION_CONFIG.INCUBATION_MIN_TEMPERATURE_C
+    && v.temperatureC <= MISSION_CONFIG.INCUBATION_MAX_TEMPERATURE_C &&
+    v.durationMinutes > 0 && v.durationMinutes <= MISSION_CONFIG.INCUBATION_MAX_DURATION_MINUTES
+  );
 }
 
-/** Submits a fully-configured tray, drawing VIALS_PER_TRAY*VIAL_VOLUME_ML
- * mL from the currently selected drone and locking the whole station for
- * the scaled duration of its longest vial. */
-export async function submitIncubationTray(trayIndex) {
+/** Submits a fully-configured tray in one shot — vials is the full
+ * VIALS_PER_TRAY-length array of { reagent, controlType, temperatureC,
+ * durationMinutes }, collected client-side (not persisted incrementally;
+ * see Phase1_ReleaseDrones.html's draftVials — writing each vial to
+ * Firestore as it was filled in used to mean the live listener's own
+ * re-render could rebuild the form mid-edit and wipe out whatever hadn't
+ * been committed yet in OTHER fields). Draws VIALS_PER_TRAY*VIAL_VOLUME_ML
+ * mL from the currently selected drone and locks the whole station for the
+ * scaled duration of its longest vial. */
+export async function submitIncubationTray(trayIndex, vials) {
+  await ensureIncubationCarousel();
   const bs = await getBaseStation();
   if (!bs) throw new Error("Base station state not found.");
   if (isStationBusy(bs)) throw new Error("A run is already in progress.");
@@ -299,7 +320,9 @@ export async function submitIncubationTray(trayIndex) {
 
   const tray = bs.incubationCarousel.trays[trayIndex];
   if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
-  if (tray.vials.some((v) => !v)) throw new Error(`Configure all ${VIALS_PER_TRAY} vials before submitting.`);
+  if (!Array.isArray(vials) || vials.length !== VIALS_PER_TRAY || !vials.every(validIncubationVial)) {
+    throw new Error(`Configure all ${VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 and <=72h) before submitting.`);
+  }
 
   const requiredL = (VIALS_PER_TRAY * VIAL_VOLUME_ML) / 1000;
   const drone = await getDroneSnapshot(GROUP, bs.selectedDroneId);
@@ -311,7 +334,7 @@ export async function submitIncubationTray(trayIndex) {
   }
 
   const now = Date.now();
-  const longestMinutes = Math.max(...tray.vials.map((v) => v.durationMinutes));
+  const longestMinutes = Math.max(...vials.map((v) => v.durationMinutes));
   const lockSeconds = scaledBaseStationSeconds(
     longestMinutes * MISSION_CONFIG.INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE
   );
@@ -320,6 +343,7 @@ export async function submitIncubationTray(trayIndex) {
 
   await updateTray(trayIndex, {
     status: "locked",
+    vials: vials.map((v) => ({ ...v, outcome: null })),
     fundingDroneId,
     originPosition: drone.sample.originPosition,
     submittedAt: now,

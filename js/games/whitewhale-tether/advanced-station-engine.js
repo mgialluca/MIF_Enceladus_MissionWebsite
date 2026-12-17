@@ -25,7 +25,8 @@ import {
   TETHER_CONFIG, facsSeconds, cytometerBreakProbability, cytometerWearStatus, formatDurationShort
 } from "./config.js";
 import {
-  getTetherSnapshot, updateStationCytometer, updateStationIncubationTray, claimIncubationTrayForGeneration
+  getTetherSnapshot, updateStationCytometer, updateStationIncubationTray, claimIncubationTrayForGeneration,
+  ensureStationIncubationCarousel
 } from "./tether-engine.js";
 
 const GROUP = "WhiteWhale";
@@ -604,26 +605,26 @@ export async function releaseOrContinueStation(sizeBinsUsed, log, stationLabel) 
 // admin) resolution design and why claimIncubationTrayForGeneration() must
 // be a transaction.
 
-/** Writes one vial's configuration into a not-yet-submitted tray. */
-export async function configureIncubationVial(trayIndex, vialIndex, vialConfig) {
-  const adv = await getAdvanced();
-  if (!adv || adv.phase !== "awaiting_analysis") {
-    throw new Error("No filtered sample is ready for incubations.");
-  }
-  const t = await getTetherSnapshot();
-  const station = findStation(t, adv.lockedStationId);
-  const tray = station?.incubationCarousel?.trays?.[trayIndex];
-  if (!tray || tray.status !== "unused") throw new Error("This tray is not available to configure.");
-
-  const vials = tray.vials.map((v, i) => (i === vialIndex ? { ...vialConfig, outcome: null } : v));
-  await updateStationIncubationTray(adv.lockedStationId, trayIndex, { vials });
+function validIncubationVial(v) {
+  return !!(
+    v && v.reagent && v.controlType &&
+    v.temperatureC != null && v.temperatureC >= TETHER_CONFIG.INCUBATION_MIN_TEMPERATURE_C
+    && v.temperatureC <= TETHER_CONFIG.INCUBATION_MAX_TEMPERATURE_C &&
+    v.durationMinutes > 0 && v.durationMinutes <= TETHER_CONFIG.INCUBATION_MAX_DURATION_MINUTES
+  );
 }
 
-/** Submits a fully-configured tray, drawing VIALS_PER_TRAY*VIAL_VOLUME_ML
- * mL from the Dissolved Water Fraction budget and locking the whole group
- * for the scaled duration of its longest vial — same lock as Flow
- * Cytometer/FACS/analysis/LCMS Spectra's roulette wait. */
-export async function submitIncubationTray(trayIndex) {
+/** Submits a fully-configured tray in one shot — vials is the full
+ * INCUBATION_VIALS_PER_TRAY-length array of { reagent, controlType,
+ * temperatureC, durationMinutes }, collected client-side (not persisted
+ * incrementally; see Phase1_DeployTether.html's draftVials — writing each
+ * vial to Firestore as it was filled in used to mean the live listener's
+ * own re-render could rebuild the form mid-edit and wipe out whatever
+ * hadn't been committed yet in OTHER fields). Draws
+ * VIALS_PER_TRAY*VIAL_VOLUME_ML mL from the Dissolved Water Fraction budget
+ * and locks the whole group for the scaled duration of its longest vial —
+ * same lock as Flow Cytometer/FACS/analysis/LCMS Spectra's roulette wait. */
+export async function submitIncubationTray(trayIndex, vials) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") {
     throw new Error("No filtered sample is ready for incubations.");
@@ -635,6 +636,7 @@ export async function submitIncubationTray(trayIndex) {
   if (selectedBins.some((b) => usedSet.has(b))) {
     throw new Error("One of the selected bins has already been analyzed for this sample.");
   }
+  await ensureStationIncubationCarousel(adv.lockedStationId);
 
   const t = await getTetherSnapshot();
   const station = findStation(t, adv.lockedStationId);
@@ -642,8 +644,10 @@ export async function submitIncubationTray(trayIndex) {
 
   const tray = station.incubationCarousel.trays[trayIndex];
   if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
-  if (tray.vials.some((v) => !v)) {
-    throw new Error(`Configure all ${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials before submitting.`);
+  if (!Array.isArray(vials) || vials.length !== TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY || !vials.every(validIncubationVial)) {
+    throw new Error(
+      `Configure all ${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials (reagent, control type, 0-100°C, >0 and <=72h) before submitting.`
+    );
   }
 
   const requiredL = (TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY * TETHER_CONFIG.INCUBATION_VIAL_VOLUME_ML) / 1000;
@@ -656,13 +660,14 @@ export async function submitIncubationTray(trayIndex) {
   }
 
   const now = Date.now();
-  const longestMinutes = Math.max(...tray.vials.map((v) => v.durationMinutes));
+  const longestMinutes = Math.max(...vials.map((v) => v.durationMinutes));
   const lockSeconds = longestMinutes * TETHER_CONFIG.INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE;
   const endsAt = now + lockSeconds * 1000;
   const particleBins = selectedBins.map((b) => SIZE_BIN_PARTICLE_KEY[b]).filter(Boolean);
 
   await updateStationIncubationTray(adv.lockedStationId, trayIndex, {
     status: "locked",
+    vials: vials.map((v) => ({ ...v, outcome: null })),
     selectedParticleBins: particleBins,
     stationLabel: station.label,
     filtrationNumber: adv.currentFiltrationNumber,
