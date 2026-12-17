@@ -57,9 +57,11 @@ export const TETHER_CONFIG = {
   // Real per-instrument analysis minutes — not used yet (ANALYSIS_SECONDS above
   // is flat for now); kept here so switching to real per-instrument timing
   // later is a one-line change in startAnalysis() in advanced-station-engine.js.
+  // "LCMS spectra" and "Incubations" aren't listed — neither runs through
+  // the generic timed-analysis path at all (see their own dedicated flows).
   INSTRUMENT_ANALYSIS_MINUTES: {
-    "ICP-MS": 4, "TC/TN Analyzer": 3, "LCMS": 5, "LCMS spectra": 5, "GCMS": 4,
-    "GCMS Derivatized": 4, "FTIR Spectra": 2, "TOC/DOC Analyzer": 3, "IC": 3, "Incubations": 2
+    "ICP-MS": 4, "TC/TN Analyzer": 3, "LCMS": 5, "GCMS": 4,
+    "GCMS Derivatized": 4, "FTIR Spectra": 2, "TOC/DOC Analyzer": 3, "IC": 3
   },
 
   // Seven selectable items in the Size Bin window: six particle bins plus
@@ -109,7 +111,27 @@ export const TETHER_CONFIG = {
   // delay should be modeled instead of an instant one.
   ROULETTE_SPECTRA_UPLOAD_DELAY_SECONDS: 0,
 
-  REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine"],
+  REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine", "14C-DL-glycine"],
+
+  // --- Incubations carousel (5 trays x 12 vials, 30 mL/vial) — see
+  // incubation-engine.js. Every vial draws from the "Dissolved Water
+  // Fraction" bucket — the CURRENT sample's total filtered volume, not a
+  // specific particle size bin — but a Standard (non-control) vial also
+  // needs the tray's own chosen size buckets to include all of
+  // INCUBATION_STANDARD_REQUIRED_BINS, or it auto-fails regardless of what
+  // IncubationsAdmin records. Must match incubations.py's constants by hand.
+  INCUBATION_TRAYS_PER_CAROUSEL: 5,
+  INCUBATION_VIALS_PER_TRAY: 12,
+  INCUBATION_VIAL_VOLUME_ML: 30,
+  INCUBATION_MAX_DURATION_MINUTES: 72 * 60,
+  INCUBATION_MIN_TEMPERATURE_C: 0,
+  INCUBATION_MAX_TEMPERATURE_C: 100,
+  INCUBATION_CONTROL_TYPES: ["standard", "positive", "negative"],
+  INCUBATION_STANDARD_REQUIRED_BINS: ["<0.5um", "0.5-1um", "1-5um"],
+  // Lock duration = (the longest vial's requested minutes) x this ratio —
+  // 0 for development; raise it for a real workshop once a real per-minute
+  // scale is decided (see incubation-engine.js's trayLockSeconds()).
+  INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE: 0,
 
   FLOW_CYTOMETER_URL:
     "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_flow_cytometer_sample",
@@ -117,12 +139,15 @@ export const TETHER_CONFIG = {
     "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_facs_sample",
   GENERATE_LCMS_SPECTRA_URL:
     "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_generate_lcms_spectra",
+  GENERATE_INCUBATION_TRAY_URL:
+    "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_generate_incubation_tray",
 
   // One Cloud Function per instrument (every GCMS/LCMS mode included) — see
-  // functions/main.py. "LCMS spectra" has no entry here — it never reaches
-  // finishAnalysis()'s generic instrument-URL lookup at all (see
-  // advanced-station-engine.js's startLcmsSpectraRequest/startAnalysis); its
-  // own Cloud Function URL is TETHER_CONFIG.GENERATE_LCMS_SPECTRA_URL above.
+  // functions/main.py. "LCMS spectra" and "Incubations" have no entry here
+  // — neither reaches finishAnalysis()'s generic instrument-URL lookup at
+  // all (see advanced-station-engine.js's startLcmsSpectraRequest and
+  // incubation-engine.js's submitTray); their own Cloud Function URLs are
+  // GENERATE_LCMS_SPECTRA_URL / GENERATE_INCUBATION_TRAY_URL above.
   INSTRUMENT_FUNCTION_URLS: {
     "ICP-MS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_icpms",
     "TC/TN Analyzer": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_tctn",
@@ -131,8 +156,7 @@ export const TETHER_CONFIG = {
     "GCMS Derivatized": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_gcms_derivatized",
     "FTIR Spectra": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ftir",
     "TOC/DOC Analyzer": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_tocdoc",
-    "IC": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ic",
-    "Incubations": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_incubation"
+    "IC": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ic"
   }
 };
 

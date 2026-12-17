@@ -11,7 +11,7 @@
 
 import { db } from "../../firebase-init.js";
 import {
-  doc, getDoc, setDoc, onSnapshot
+  doc, getDoc, setDoc, onSnapshot, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 
 import { MISSION_CONFIG, scaledBaseStationSeconds } from "./config.js";
@@ -21,12 +21,13 @@ import { getDroneSnapshot, applyDroneSampleUpdate, returnDroneToOcean } from "./
 
 const GROUP = "HIVE";
 const DEPLETED_EPSILON = 0.001;
+const { INCUBATION_VIALS_PER_TRAY: VIALS_PER_TRAY, INCUBATION_VIAL_VOLUME_ML: VIAL_VOLUME_ML } = MISSION_CONFIG;
 
 function baseStationRef() {
   return doc(db, "groups", GROUP, "baseStation", "state");
 }
 
-async function getBaseStation() {
+export async function getBaseStation() {
   const snap = await getDoc(baseStationRef());
   return snap.exists() ? snap.data() : null;
 }
@@ -35,21 +36,47 @@ async function saveBaseStation(patch) {
   await setDoc(baseStationRef(), { ...patch, lastUpdated: Date.now() }, { merge: true });
 }
 
+/** One tray slot — matches _initial_incubation_tray() in functions/main.py. */
+function initialIncubationTray() {
+  return {
+    status: "unused",
+    vials: Array(VIALS_PER_TRAY).fill(null),
+    fundingDroneId: null,
+    submittedAt: null,
+    lockEndsAt: null,
+    timerElapsed: false,
+    adminResolvedAt: null,
+    filesGenerated: false,
+    results: null
+  };
+}
+
+function initialIncubationCarousel() {
+  return { trays: Array.from({ length: MISSION_CONFIG.INCUBATION_TRAYS_PER_CAROUSEL }, initialIncubationTray) };
+}
+
 function initialBaseStationState() {
   return {
     selectedDroneId: null,
     volumeToAnalyzeL: null,
     instrument: null,
-    reagent: null,
     stationStatus: "standby",
     currentRun: null,
-    statusLog: []
+    statusLog: [],
+    incubationCarousel: initialIncubationCarousel()
   };
 }
 
 // Newest-first, capped to the most recent 20 — matches the scrollable log's display order.
 function appendLog(existingLog, message) {
   return [{ message, at: Date.now() }, ...(existingLog || [])].slice(0, 20);
+}
+
+// The whole base-station setup (both the old single-instrument flow and the
+// Incubations carousel) shares one physical station — busy with either kind
+// of run blocks every other setup/analysis action.
+function isStationBusy(bs) {
+  return bs?.stationStatus === "analyzing" || bs?.stationStatus === "incubation_running";
 }
 
 // ===================== Timer scheduling =====================
@@ -69,8 +96,8 @@ function scheduleTick(atTimestampMs) {
 
 export async function selectDrone(droneId) {
   const bs = await getBaseStation();
-  if (bs?.stationStatus === "analyzing") {
-    throw new Error("Cannot change the selected drone while an analysis is running.");
+  if (isStationBusy(bs)) {
+    throw new Error("Cannot change the selected drone while a run is in progress.");
   }
   if (!bs) {
     await saveBaseStation({ ...initialBaseStationState(), selectedDroneId: droneId });
@@ -81,35 +108,28 @@ export async function selectDrone(droneId) {
 
 export async function setVolumeToAnalyze(volumeL) {
   const bs = await getBaseStation();
-  if (bs?.stationStatus === "analyzing") return;
+  if (isStationBusy(bs)) return;
   await saveBaseStation({ volumeToAnalyzeL: volumeL });
 }
 
 export async function setInstrument(instrument) {
   const bs = await getBaseStation();
-  if (bs?.stationStatus === "analyzing") return;
-  const patch = { instrument: instrument || null };
-  if (instrument !== "Incubation") patch.reagent = null;
-  await saveBaseStation(patch);
-}
-
-export async function setReagent(reagent) {
-  const bs = await getBaseStation();
-  if (bs?.stationStatus === "analyzing") return;
-  await saveBaseStation({ reagent: reagent || null });
+  if (isStationBusy(bs)) return;
+  await saveBaseStation({ instrument: instrument || null });
 }
 
 // ===================== Return to Ocean (callable from the base-station tab) =====================
 
 /**
  * Returns any docked drone to the ocean, from the base-station tab. Blocked
- * only for the drone currently being analyzed; every other docked drone
- * (including the selected-but-not-yet-analyzing one) can be returned anytime.
+ * only for the drone currently being analyzed/funding an incubation tray;
+ * every other docked drone (including the selected-but-not-yet-analyzing
+ * one) can be returned anytime.
  */
 export async function returnToOcean(droneId) {
   const bs = await getBaseStation();
-  if (bs?.stationStatus === "analyzing" && bs.currentRun?.droneId === droneId) {
-    throw new Error(`${droneId} is currently being analyzed and cannot be returned yet.`);
+  if (isStationBusy(bs) && (bs.currentRun?.droneId === droneId || bs.currentRun?.fundingDroneId === droneId)) {
+    throw new Error(`${droneId} is currently being used and cannot be returned yet.`);
   }
   await returnDroneToOcean(GROUP, droneId);
   if (bs?.selectedDroneId === droneId) {
@@ -122,10 +142,12 @@ export async function returnToOcean(droneId) {
 export async function analyzeSample() {
   const bs = await getBaseStation();
   if (!bs) throw new Error("Base station state not found — ask an admin to reset HIVE.");
-  if (bs.stationStatus === "analyzing") throw new Error("An analysis is already running.");
+  if (isStationBusy(bs)) throw new Error("A run is already in progress.");
   if (!bs.selectedDroneId) throw new Error("Select a drone first.");
   if (!bs.instrument) throw new Error("Choose an instrument.");
-  if (bs.instrument === "Incubation" && !bs.reagent) throw new Error("Choose a reagent for incubation.");
+  if (bs.instrument === "Incubation") {
+    throw new Error("Open the Incubations carousel and submit a tray instead of Analyze Sample.");
+  }
 
   const volumeL = Number(bs.volumeToAnalyzeL);
   if (!(volumeL >= MIN_ANALYSIS_VOLUME_L)) {
@@ -147,18 +169,16 @@ export async function analyzeSample() {
   const durationSeconds = scaledBaseStationSeconds(MISSION_CONFIG.BASE_STATION_INSTRUMENT_SECONDS);
 
   const currentRun = {
+    type: "analysis",
     droneId: bs.selectedDroneId,
     volumeToAnalyzeL: volumeL,
     instrument: bs.instrument,
-    reagent: bs.instrument === "Incubation" ? bs.reagent : null,
     originPosition: drone.sample.originPosition,
     startedAt: now,
     endsAt: now + durationSeconds * 1000
   };
 
-  const message =
-    `Analyzing Sample: ${bs.instrument} on ${bs.selectedDroneId} — ${volumeL} L` +
-    (currentRun.reagent ? `, ${currentRun.reagent}` : "");
+  const message = `Analyzing Sample: ${bs.instrument} on ${bs.selectedDroneId} — ${volumeL} L`;
 
   await saveBaseStation({
     stationStatus: "analyzing",
@@ -172,7 +192,7 @@ export async function analyzeSample() {
 
 async function tick() {
   const bs = await getBaseStation();
-  if (!bs || bs.stationStatus !== "analyzing" || !bs.currentRun) return;
+  if (!bs || !isStationBusy(bs) || !bs.currentRun) return;
 
   const now = Date.now();
   if (now < bs.currentRun.endsAt) {
@@ -180,6 +200,14 @@ async function tick() {
     return;
   }
 
+  if (bs.currentRun.type === "incubation") {
+    await markTrayTimerElapsed(bs.currentRun.trayIndex);
+    return;
+  }
+  await finishAnalysis(bs);
+}
+
+async function finishAnalysis(bs) {
   const run = bs.currentRun;
   let log = bs.statusLog || [];
 
@@ -192,8 +220,7 @@ async function tick() {
         group: GROUP,
         droneId: run.droneId,
         volumeL: run.volumeToAnalyzeL,
-        originPosition: run.originPosition,
-        ...(run.reagent ? { reagent: run.reagent } : {})
+        originPosition: run.originPosition
       })
     });
     const rawResponse = await response.text();
@@ -228,11 +255,220 @@ async function tick() {
   await saveBaseStation(patch);
 }
 
+// ===================== Incubations carousel =====================
+// 5 trays x 12 vials (MISSION_CONFIG.INCUBATION_*), 30 mL/vial drawn from
+// one docked drone's bladder. A tray is "locked" the moment it's submitted
+// — the whole base station is busy, same as any other analysis — and stays
+// locked until BOTH the lock timer elapses (markTrayTimerElapsed, driven by
+// the normal tick()/catchUpBaseStation() machinery via currentRun) AND
+// IncubationsAdmin records every vial's outcome (recordIncubationTrayOutcomes,
+// called from incubations-admin.html). Whichever happens second calls
+// resolveTray(), which atomically claims the tray (claimTrayForGeneration)
+// before generating/uploading anything — without that claim, the timer-side
+// and admin-side paths could both pass their own checks and independently
+// generate the same tray twice (the exact double-generation bug found and
+// fixed in WhiteWhale's roulette-engine.js; fixed here from the start).
+
+async function updateTray(trayIndex, fields) {
+  const bs = await getBaseStation();
+  if (!bs) return null;
+  const trays = bs.incubationCarousel.trays.map((t, i) => (i === trayIndex ? { ...t, ...fields } : t));
+  await saveBaseStation({ incubationCarousel: { trays } });
+  return trays[trayIndex];
+}
+
+/** Writes one vial's configuration into a not-yet-submitted tray. */
+export async function configureIncubationVial(trayIndex, vialIndex, vialConfig) {
+  const bs = await getBaseStation();
+  if (isStationBusy(bs)) throw new Error("Cannot configure a tray while a run is in progress.");
+  const tray = bs?.incubationCarousel?.trays?.[trayIndex];
+  if (!tray || tray.status !== "unused") throw new Error("This tray is not available to configure.");
+
+  const vials = tray.vials.map((v, i) => (i === vialIndex ? { ...vialConfig, outcome: null } : v));
+  await updateTray(trayIndex, { vials });
+}
+
+/** Submits a fully-configured tray, drawing VIALS_PER_TRAY*VIAL_VOLUME_ML
+ * mL from the currently selected drone and locking the whole station for
+ * the scaled duration of its longest vial. */
+export async function submitIncubationTray(trayIndex) {
+  const bs = await getBaseStation();
+  if (!bs) throw new Error("Base station state not found.");
+  if (isStationBusy(bs)) throw new Error("A run is already in progress.");
+  if (!bs.selectedDroneId) throw new Error("Select a drone first.");
+
+  const tray = bs.incubationCarousel.trays[trayIndex];
+  if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
+  if (tray.vials.some((v) => !v)) throw new Error(`Configure all ${VIALS_PER_TRAY} vials before submitting.`);
+
+  const requiredL = (VIALS_PER_TRAY * VIAL_VOLUME_ML) / 1000;
+  const drone = await getDroneSnapshot(GROUP, bs.selectedDroneId);
+  if (!drone || drone.status !== "docked_to_base" || !drone.sample) {
+    throw new Error(`${bs.selectedDroneId} is not currently docked with a sample.`);
+  }
+  if (drone.sample.volumeL + DEPLETED_EPSILON < requiredL) {
+    throw new Error(`Only ${drone.sample.volumeL} L remain in ${bs.selectedDroneId}'s sample — incubations need ${requiredL} L.`);
+  }
+
+  const now = Date.now();
+  const longestMinutes = Math.max(...tray.vials.map((v) => v.durationMinutes));
+  const lockSeconds = scaledBaseStationSeconds(
+    longestMinutes * MISSION_CONFIG.INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE
+  );
+  const endsAt = now + lockSeconds * 1000;
+  const fundingDroneId = bs.selectedDroneId;
+
+  await updateTray(trayIndex, {
+    status: "locked",
+    fundingDroneId,
+    originPosition: drone.sample.originPosition,
+    submittedAt: now,
+    lockEndsAt: endsAt,
+    timerElapsed: false,
+    adminResolvedAt: null,
+    filesGenerated: false,
+    results: null
+  });
+
+  const remaining = await applyDroneSampleUpdate(GROUP, fundingDroneId, requiredL);
+
+  const patch = {
+    stationStatus: "incubation_running",
+    currentRun: { type: "incubation", trayIndex, startedAt: now, endsAt },
+    statusLog: appendLog(
+      bs.statusLog,
+      `Incubation Tray ${trayIndex + 1} started on ${fundingDroneId} — ${VIALS_PER_TRAY} vials, ${requiredL} L.`
+    )
+  };
+  if (remaining != null && remaining <= DEPLETED_EPSILON) {
+    await returnDroneToOcean(GROUP, fundingDroneId);
+    patch.selectedDroneId = null;
+  }
+  await saveBaseStation(patch);
+  scheduleTick(endsAt);
+}
+
+async function markTrayTimerElapsed(trayIndex) {
+  const tray = await updateTray(trayIndex, { timerElapsed: true });
+  const bs = await getBaseStation();
+  if (tray?.adminResolvedAt) {
+    await resolveTray(trayIndex);
+  } else {
+    await saveBaseStation({
+      statusLog: appendLog(
+        bs.statusLog,
+        `Incubation Tray ${trayIndex + 1} incubation time complete — awaiting IncubationsAdmin to record results.`
+      )
+    });
+  }
+}
+
+/** Called by incubations-admin.html once every vial in this tray has a
+ * recorded success/failure. outcomes: array of VIALS_PER_TRAY "success"|"failed". */
+export async function recordIncubationTrayOutcomes(trayIndex, outcomes) {
+  const bs = await getBaseStation();
+  const tray = bs?.incubationCarousel?.trays?.[trayIndex];
+  if (!tray || tray.status !== "locked") throw new Error("This tray is not awaiting results.");
+  if (!Array.isArray(outcomes) || outcomes.length !== tray.vials.length) {
+    throw new Error("Must record an outcome for every vial.");
+  }
+
+  const vials = tray.vials.map((v, i) => ({ ...v, outcome: outcomes[i] }));
+  const updated = await updateTray(trayIndex, { vials, adminResolvedAt: Date.now() });
+
+  if (updated.timerElapsed) {
+    await resolveTray(trayIndex);
+  }
+}
+
+/** Atomically claims a "locked" tray for generation (only once both
+ * timerElapsed and adminResolvedAt are true) — see the module docstring
+ * above for why this needs to be a transaction, not a plain read+check. */
+async function claimTrayForGeneration(trayIndex) {
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(baseStationRef());
+      if (!snap.exists()) return null;
+      const bs = snap.data();
+      const tray = bs.incubationCarousel?.trays?.[trayIndex];
+      if (!tray || tray.status !== "locked" || !tray.timerElapsed || !tray.adminResolvedAt) return null;
+      const trays = bs.incubationCarousel.trays.map((t, i) => (i === trayIndex ? { ...t, status: "generating" } : t));
+      tx.update(baseStationRef(), { "incubationCarousel.trays": trays });
+      return tray;
+    });
+  } catch (err) {
+    console.error("Failed to claim HIVE incubation tray", err);
+    return null;
+  }
+}
+
+/** Generates+uploads all 12 vial files and releases the station. Callable
+ * from either trigger (the lock timer, via markTrayTimerElapsed, or
+ * IncubationsAdmin, via recordIncubationTrayOutcomes) — safe to call from
+ * both; claimTrayForGeneration ensures only the first caller proceeds. */
+export async function resolveTray(trayIndex) {
+  const tray = await claimTrayForGeneration(trayIndex);
+  if (!tray) return;
+
+  let results = [];
+  let anyFailed = false;
+  try {
+    const response = await fetch(MISSION_CONFIG.GENERATE_INCUBATION_TRAY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        group: GROUP,
+        droneId: tray.fundingDroneId,
+        originPosition: tray.originPosition,
+        trayIndex,
+        vials: tray.vials
+      })
+    });
+    const rawResponse = await response.text();
+    if (!response.ok) throw new Error(`Cloud Function HTTP ${response.status}: ${rawResponse.slice(0, 200)}`);
+    const result = JSON.parse(rawResponse);
+    results = result.vials || [];
+    anyFailed = results.some((r) => r.failed);
+  } catch (err) {
+    console.error(`Incubation tray generation failed for HIVE tray ${trayIndex}`, err);
+    anyFailed = true;
+  }
+
+  await updateTray(trayIndex, { status: "complete", filesGenerated: true, results });
+
+  const freshBs = await getBaseStation();
+  const label = `Incubation Tray ${trayIndex + 1}`;
+  const log = appendLog(
+    freshBs.statusLog,
+    anyFailed
+      ? `${label} complete with some upload failures — see Drive.`
+      : `${label} complete — ${results.length} vial files uploaded.`
+  );
+
+  const patch = { stationStatus: "standby", currentRun: null, statusLog: log };
+  const stillDocked = await getDroneSnapshot(GROUP, tray.fundingDroneId);
+  if (freshBs.selectedDroneId === tray.fundingDroneId && (!stillDocked || stillDocked.status !== "docked_to_base")) {
+    patch.selectedDroneId = null;
+  }
+  await saveBaseStation(patch);
+}
+
+/** Defensive catch-up for incubations-admin.html: if a tray is still
+ * "locked" but both conditions are already true (e.g. the base station's
+ * own tab never reopened to notice), resolve it now instead of waiting. */
+export async function catchUpIncubationTray(trayIndex) {
+  const bs = await getBaseStation();
+  const tray = bs?.incubationCarousel?.trays?.[trayIndex];
+  if (tray?.status === "locked" && tray.timerElapsed && tray.adminResolvedAt) {
+    await resolveTray(trayIndex);
+  }
+}
+
 // ===================== Load-time catch-up + live updates =====================
 
 export async function catchUpBaseStation() {
   const bs = await getBaseStation();
-  if (!bs || bs.stationStatus !== "analyzing" || !bs.currentRun) return;
+  if (!bs || !isStationBusy(bs) || !bs.currentRun) return;
 
   if (Date.now() >= bs.currentRun.endsAt) {
     await tick();

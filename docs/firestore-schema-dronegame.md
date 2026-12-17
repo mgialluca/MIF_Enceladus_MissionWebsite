@@ -110,14 +110,48 @@ Fields:
   // "GCMS"/"GCMS Derivatized"/"GCMS AAChirality" are GCMS's 3 selectable
   // modes (see MISSION_CONFIG.INSTRUMENT_MODES) — once a mode is chosen it
   // IS the instrument value; there's no separate "mode" field. The GCMS
-  // button itself just selects the plain "GCMS" mode by default.
-- reagent: <string> | null   // only meaningful when instrument === "Incubation"
-- stationStatus: "standby" | "analyzing"
+  // button itself just selects the plain "GCMS" mode by default. Selecting
+  // "Incubation" opens the carousel popup instead of the normal volume/
+  // Analyze Sample flow — see incubationCarousel below.
+- stationStatus: "standby" | "analyzing" | "incubation_running"
 - currentRun: null | {
-    droneId, volumeToAnalyzeL, instrument, reagent,
+    type: "analysis",
+    droneId, volumeToAnalyzeL, instrument,
     originPosition: { x, y, z },
     startedAt: <epoch ms>, endsAt: <epoch ms>
+  } | {
+    type: "incubation",
+    trayIndex: <0-4>,
+    startedAt: <epoch ms>, endsAt: <epoch ms>
   }
+  // "incubation" runs have no timer-driven upload at endsAt — reaching it
+  // only flips incubationCarousel.trays[trayIndex].timerElapsed; the actual
+  // generation/upload/release additionally waits on IncubationsAdmin. See
+  // incubationCarousel below.
+- incubationCarousel: { trays: [ 5 × {
+    status: "unused" | "locked" | "generating" | "complete",
+    vials: [ 12 × null | {
+      reagent: <string>, controlType: "standard" | "positive" | "negative",
+      temperatureC: <number>, durationMinutes: <number>,
+      outcome: null | "success" | "failed"   // set by IncubationsAdmin; the EFFECTIVE
+                                              // outcome used to pick a file can still differ —
+                                              // see incubations.py's effective_outcome()
+    } ],
+    fundingDroneId: <string> | null,          // which drone's bladder funded this tray
+    originPosition: { x, y, z } | null,       // captured from that drone's sample at submit time
+    submittedAt: <epoch ms> | null,
+    lockEndsAt: <epoch ms> | null,
+    timerElapsed: <boolean>,
+    adminResolvedAt: <epoch ms> | null,       // set once every vial has a recorded outcome
+    filesGenerated: <boolean>,
+    results: null | [ { filename, driveFileId, outcome } | { filename, outcome, failed: true } ]
+  } ] }
+  // 5 one-time-use trays (12 vials each, 30 mL/vial) — see
+  // base-station-engine.js's "Incubations carousel" section for the full
+  // submitIncubationTray/resolveTray design (the two-trigger timer+admin
+  // resolution and why claimTrayForGeneration must be a Firestore
+  // transaction). Persists across sessions like the drones; only
+  // reset_group resets it.
 - statusLog: [ up to 20 × { message: <string>, at: <epoch ms>|null }, newest first ]
 - lastUpdated: <epoch ms>
 
@@ -137,8 +171,9 @@ interpolation, bulk vs. particle formulas, unit/LOD handling). HIVE always
 uses the bulk-water formula (no FACS step). CRDS and GCMS AAChirality stay
 on the placeholder path (`_generate_analysis_file`, `.txt` output, no
 header) — they're genuinely isotope-ratio/chirality-ratio instruments with
-no concentration rows in the spreadsheet at all, not an oversight. Incubation
-stays placeholder too (not a concentration measurement).
+no concentration rows in the spreadsheet at all, not an oversight.
+Incubation has its own carousel pipeline (above) instead of either path —
+see `functions/incubations.py` and `hive_generate_incubation_tray`.
 
 ## Path: groups/HIVE/analysisSamples/{droneId}
 HIVE-only. Atomic counter, one per drone, shared across all 11 instruments —

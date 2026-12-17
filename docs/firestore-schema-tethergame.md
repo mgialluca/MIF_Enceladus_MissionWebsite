@@ -4,10 +4,10 @@ Documentation only. Firestore is schemaless; these paths are created the first
 time code writes to them. This file keeps every script touching them consistent.
 
 Game code: `js/games/whitewhale-tether/` + `pages/WhiteWhale/Phase1_DeployTether.html` +
-`pages/roulette.html` (RouletteWench)
+`pages/roulette.html` (RouletteWench) + `pages/incubations-admin.html` (IncubationsAdmin, shared with HIVE)
 Cloud Functions: `whale_collect_basic_data_sample`, `whale_flow_cytometer_sample`, `whale_facs_sample`,
-`whale_analyze_sample_{icpms,tctn,lcms,gcms,gcms_derivatized,ftir,tocdoc,ic,incubation}`,
-`whale_generate_lcms_spectra`, `reset_group` (WhiteWhale branch)
+`whale_analyze_sample_{icpms,tctn,lcms,gcms,gcms_derivatized,ftir,tocdoc,ic}`,
+`whale_generate_lcms_spectra`, `whale_generate_incubation_tray`, `reset_group` (WhiteWhale branch)
 
 Every data file this game uploads (basic collection, Flow Cytometer, FACS, and
 each instrument analysis) is prefixed with the same `#`-comment metadata
@@ -62,7 +62,27 @@ Fields:
     cytometer: {                 // advanced-data-collection hardware, persists across
       status: "operational" | "service_worn" | "broken",  // sessions; only touched by a
       totalVolumeFilteredL: <number>                       // filtration or an admin swap
-    }
+    },
+    incubationCarousel: { trays: [ 5 × {   // persists across sessions, same as cytometer —
+      status: "unused" | "locked" | "generating" | "complete",   // one-time-use trays
+      vials: [ 12 × null | {
+        reagent: <string>, controlType: "standard" | "positive" | "negative",
+        temperatureC: <number>, durationMinutes: <number>,
+        outcome: null | "success" | "failed"   // set by IncubationsAdmin; the EFFECTIVE
+                                                // outcome used to pick a file can still differ —
+                                                // see incubations.py's effective_outcome()
+      } ],
+      selectedParticleBins: [ <particleBin>, ... ],   // this tray's chosen size buckets — a
+                                                       // Standard vial auto-fails unless this
+                                                       // set covers <0.5um/0.5-1um/1-5um
+      stationLabel, filtrationNumber, depthM, xM, yM,  // captured at submit time
+      submittedAt: <epoch ms> | null,
+      lockEndsAt: <epoch ms> | null,
+      timerElapsed: <boolean>,
+      adminResolvedAt: <epoch ms> | null,   // set once every vial has a recorded outcome
+      filesGenerated: <boolean>,
+      results: null | [ { filename, driveFileId, outcome } | { filename, outcome, failed: true } ]
+    } ] }
   } ]
 - lastUpdated: <epoch ms> (engine) or serverTimestamp (reset)
 
@@ -133,7 +153,8 @@ analyzing). Written by `advanced-station-engine.js`, initialized by `reset_group
 
 Fields:
 - lockedStationId: <string> | null    // which station currently holds the lock
-- phase: "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing" | "awaiting_roulette"
+- phase: "idle" | "flow_cytometer" | "facs_sorting" | "awaiting_analysis" | "analyzing"
+       | "awaiting_roulette" | "incubation_running"
 - requestedVolumeL: <number> | null   // this session's TOTAL requested filtration volume
 - currentFiltrationNumber: <number> | null   // from whale_flow_cytometer_sample's response;
                                               // reused by the FACS call and every analysis call
@@ -146,6 +167,10 @@ Fields:
     // cells-only / vesicles-only dicts sort_particles_flow_cytometer.uncapped_bin_totals() already
     // computes internally before summing into facsBinTotals — whale_facs_sample now returns (and
     // finishFacsSorting() now stores) all three from that one call, instead of discarding two of them.
+- incubationVolumeUsedL: <number>  // litres already drawn from the Dissolved Water Fraction budget
+    // (requestedVolumeL) by submitted Incubations trays this sample; resets to 0 on every new
+    // filtration (Begin Filtration) and whenever the station fully releases, but NOT between two
+    // analyses against the same live sample — see submitIncubationTray().
 - sizeBinsUsed: [ <sizeBin id>, ... ]  // each of the 7 items may only be analyzed once per sample
 - selectedSizeBins: [ <sizeBin id>, ... ]  // multi-select — combine several into one analysis
 - selectedInstrument: "ICP-MS" | "TC/TN Analyzer" | "LCMS" | "LCMS spectra" | "GCMS"
@@ -156,15 +181,20 @@ Fields:
   // chosen it IS the instrument value; there's no separate "mode" field.
   // Clicking the family button itself selects that family's plain mode.
 - selectedWorkup: "Peptides" | "Lipids" | null  // only meaningful when instrument === "LCMS spectra"
-- selectedReagent: <string> | null    // only meaningful when instrument === "Incubations"
 - currentRun: null | {
     type: "flow_cytometer" | "facs_sorting" | "analysis",
     stationId, startedAt: <epoch ms>, endsAt: <epoch ms>,
-    volumeL,                        // flow_cytometer / analysis runs
-    sizeBins, instrument, reagent   // analysis runs only
+    volumeL,                 // flow_cytometer / analysis runs
+    sizeBins, instrument     // analysis runs only
+  } | {
+    type: "incubation",
+    stationId, trayIndex: <0-4>, startedAt: <epoch ms>, endsAt: <epoch ms>
   }
   // null (no timer at all) while phase === "awaiting_roulette" — that wait
-  // is resolved by a human at the Roulette Table, not a clock.
+  // is resolved by a human at the Roulette Table, not a clock. An
+  // "incubation" run's endsAt reaching now only flips that tray's
+  // timerElapsed (see tether/state's incubationCarousel above) — the
+  // actual release additionally waits on IncubationsAdmin.
 - statusLog: [ up to 20 × { message: <string>, at: <epoch ms>|null }, newest first ]
 - lastUpdated: <epoch ms> (engine) or serverTimestamp (reset)
 
@@ -178,15 +208,22 @@ Phase flow:
     → (size bin(s) + Work Up + Analyze, instrument === "LCMS spectra")   → awaiting_roulette (no timer)
     → (RouletteWench submits + upload delay elapses — see lcmsSpectraRequest below)
                                                 → awaiting_analysis (or idle if all 7 items used)
+    → (size bin(s) incl. bottom 3 + tray fully configured + Submit Tray, instrument === "Incubations")
+                                                → incubation_running (lock duration — see
+                                                   tether/state's incubationCarousel.lockEndsAt;
+                                                   0 for now)
+    → (lock timer elapses AND IncubationsAdmin records every vial — either order; see
+       incubation-engine functions in advanced-station-engine.js)
+                                                → awaiting_analysis (or idle if all 7 items used)
     → (Eject Sample, only while awaiting_analysis) → idle
 
   A broken roll on "Begin Filtration" never enters "flow_cytometer" — the
   cytometer goes straight to "broken" and phase stays "idle" (filtration
-  never happened). While phase !== "idle" (including "awaiting_roulette" —
-  the lock stays held for the entire roulette round-trip, by design), every
-  station's basic "Collect Sample" is blocked too — there's only one
-  tether's worth of power to go around. Cytometer wear is credited once,
-  for the FULL requested volume, when the FACS stage finishes (Flow
+  never happened). While phase !== "idle" (including "awaiting_roulette" and
+  "incubation_running" — both lock the whole group for their entire wait, by
+  design), every station's basic "Collect Sample" is blocked too — there's
+  only one tether's worth of power to go around. Cytometer wear is credited
+  once, for the FULL requested volume, when the FACS stage finishes (Flow
   Cytometer and FACS count as the same instrument for wear purposes).
 
   "Dissolved Water Fraction" is one of the 7 selectable items in
@@ -208,10 +245,10 @@ Phase flow:
   `facsBinTotals` as the exact particle counts — `finishAnalysis()` in
   `advanced-station-engine.js` sends the current `adv.facsBinTotals` along
   with every analysis request so the report stays self-consistent with the
-  numbers already shown on the bin buttons. FTIR Spectra and Incubations
-  have no in-scope spreadsheet rows and stay on the placeholder path. LCMS
-  spectra has its own real generation pipeline (see below) instead of
-  either path.
+  numbers already shown on the bin buttons. FTIR Spectra has no in-scope
+  spreadsheet rows and stays on the placeholder path. LCMS spectra and
+  Incubations each have their own real generation pipeline (see below)
+  instead of either path.
 
 ## Path: groups/WhiteWhale/lcmsSpectraRequest/state
 

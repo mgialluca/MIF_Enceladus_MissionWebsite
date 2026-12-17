@@ -15,8 +15,10 @@ Scope: only "concentration" quantities — data_type == 'csv', and units that
 are fundamentally molar (see EXCLUDED_UNITS for what's deliberately left
 out: physical properties like temperature/pressure/salinity, isotope/
 chirality ratios, and pg/ug extract, which is mass- not mole-based).
-Everything else (FTIR Spectra, LCMS spectra, Incubation, FC, CTD-pH) has no
-in-scope rows here and stays on the placeholder path in main.py.
+Everything else (FTIR Spectra, FC, CTD-pH) has no in-scope rows here and
+stays on the placeholder path in main.py. LCMS spectra and Incubation(s)
+also never reach this module — each has its own real generation pipeline
+instead (lcms_spectra.py / incubations.py).
 
 Position (x, y, z) is blended across parcels exactly like the Flow
 Cytometer model — see sort_particles_flow_cytometer.parcel_blend_weights().

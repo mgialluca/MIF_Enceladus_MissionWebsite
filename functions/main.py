@@ -23,6 +23,7 @@
 import io
 import csv
 import json
+import time
 from datetime import datetime, timezone
 from firebase_functions import https_fn, options
 from firebase_admin import initialize_app, firestore
@@ -33,6 +34,7 @@ from googleapiclient.http import MediaIoBaseUpload
 import sort_particles_flow_cytometer as flowcyt
 import instrument_concentrations
 import lcms_spectra
+import incubations
 
 initialize_app()
 
@@ -117,6 +119,24 @@ def upload_to_drive(folder_id, filename, file_content, mimetype="text/csv"):
     return uploaded.get("id")
 
 
+def upload_to_drive_with_retries(folder_id, filename, file_content, mimetype="text/csv", attempts=3):
+    """upload_to_drive, retrying transient failures (rate limiting, a dropped
+    connection) a couple of times before giving up — added after a batch
+    upload (whale_generate_lcms_spectra) hit one failed file partway through
+    and the single unretried exception aborted the ENTIRE batch, discarding
+    every file not yet attempted even though most had already uploaded fine.
+    Raises the last exception if every attempt fails."""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return upload_to_drive(folder_id, filename, file_content, mimetype=mimetype)
+        except Exception as err:  # noqa: BLE001 - deliberately broad, see docstring
+            last_error = err
+            if attempt < attempts:
+                time.sleep(attempt)  # 1s, 2s, ... brief backoff before retrying
+    raise last_error
+
+
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
 def hive_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
     data = req.get_json(silent=True)
@@ -157,16 +177,18 @@ def hive_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
 # instrument: ICP-MS, CE-LIF, GCMS (+ its "GCMS Derivatized"/"GCMS
 # AAChirality" modes — a mode IS its own instrument on the backend, see
 # js/games/hive-drone-explorer/config.js's INSTRUMENT_MODES), GC-BID, CRDS,
-# IC, TOC/DOC Analyzer, and Incubation all share _handle_analysis_request
-# below (each stays its own deployable function since real behavior can
-# still differ per instrument). Most of these now report REAL concentration
-# data — see instrument_concentrations.py, built from the per-parcel
-# spreadsheets in functions/data_bounds/ — whenever
-# instrument_has_concentration_data() says so; GCMS AAChirality, CRDS, and
-# Incubation have no in-scope rows there (chirality/isotope ratios, no rows
-# at all) and stay on the old echo-the-inputs placeholder path. FC (Flow
-# Cytometer) is handled entirely separately — see hive_analyze_sample_fc
-# below, which has its own real per-event science model.
+# IC, and TOC/DOC Analyzer all share _handle_analysis_request below (each
+# stays its own deployable function since real behavior can still differ
+# per instrument). Most of these now report REAL concentration data — see
+# instrument_concentrations.py, built from the per-parcel spreadsheets in
+# functions/data_bounds/ — whenever instrument_has_concentration_data()
+# says so; GCMS AAChirality and CRDS have no in-scope rows there (chirality/
+# isotope ratios, no rows at all) and stay on the old echo-the-inputs
+# placeholder path. FC (Flow Cytometer) is handled entirely separately — see
+# hive_analyze_sample_fc below, which has its own real per-event science
+# model — and Incubation has its own carousel pipeline
+# (hive_generate_incubation_tray, below); neither goes through
+# _handle_analysis_request at all.
 # ======================================================================
 
 def _analysis_sample_number(drone_id):
@@ -198,23 +220,21 @@ MIN_ANALYSIS_VOLUME_L = 0.001
 FC_MAX_VOLUME_L = 0.001
 
 
-def _generate_analysis_file(instrument, drone_id, volume_l, origin, reagent=None):
+def _generate_analysis_file(instrument, drone_id, volume_l, origin):
     """Placeholder data generator for whichever instruments
     instrument_has_concentration_data() says have no real reporting yet
-    (GCMS AAChirality, CRDS, Incubation) — just echoes the received inputs."""
+    (GCMS AAChirality, CRDS) — just echoes the received inputs."""
     lines = [
         f"Instrument: {instrument}",
         f"Drone: {drone_id}",
         f"Sample volume analyzed (L): {volume_l}",
         f"Origin position (m): x={origin.get('x')}, y={origin.get('y')}, z={origin.get('z')}",
+        f"Analyzed (UTC): {datetime.now(timezone.utc).isoformat()}",
     ]
-    if reagent is not None:
-        lines.append(f"Reagent: {reagent}")
-    lines.append(f"Analyzed (UTC): {datetime.now(timezone.utc).isoformat()}")
     return "\n".join(lines) + "\n"
 
 
-def _handle_analysis_request(req, instrument, requires_reagent=False):
+def _handle_analysis_request(req, instrument):
     data = req.get_json(silent=True)
     if not data:
         return https_fn.Response("Missing JSON body", status=400)
@@ -226,7 +246,6 @@ def _handle_analysis_request(req, instrument, requires_reagent=False):
     drone_id = data.get("droneId")
     volume_l = data.get("volumeL")
     origin = data.get("originPosition") or {}
-    reagent = data.get("reagent")
 
     if not drone_id:
         return https_fn.Response("Missing droneId", status=400)
@@ -236,8 +255,6 @@ def _handle_analysis_request(req, instrument, requires_reagent=False):
         return https_fn.Response(
             f"Sample volume must be at least {MIN_ANALYSIS_VOLUME_L * 1000:g} mL.", status=400
         )
-    if requires_reagent and not reagent:
-        return https_fn.Response("Missing reagent for incubation", status=400)
 
     sample_number = _analysis_sample_number(drone_id)
     instrument_stem = "".join(ch for ch in instrument if ch.isalnum())
@@ -260,7 +277,7 @@ def _handle_analysis_request(req, instrument, requires_reagent=False):
         )
     else:
         filename = f"{drone_id}_Analysis{sample_number}_{instrument_stem}.txt"
-        content = _generate_analysis_file(instrument, drone_id, volume_l, origin, reagent)
+        content = _generate_analysis_file(instrument, drone_id, volume_l, origin)
         file_id = upload_to_drive(
             GROUP_DRIVE_FOLDERS["HIVE"], filename, content, mimetype="text/plain"
         )
@@ -276,7 +293,6 @@ def _handle_analysis_request(req, instrument, requires_reagent=False):
                 "droneId": drone_id,
                 "volumeL": volume_l,
                 "originPosition": origin,
-                "reagent": reagent,
             },
         }),
         status=200,
@@ -393,9 +409,105 @@ def hive_analyze_sample_fc(req: https_fn.Request) -> https_fn.Response:
     )
 
 
+# ======================================================================
+# Incubations carousel (both missions) — 5 trays x 12 vials, 30 mL/vial.
+# Replaces the old single-reagent/single-volume Incubation(s) placeholder
+# path entirely: the carousel UI (base-station-engine.js /
+# advanced-station-engine.js) collects all 12 vials' reagent/control-type/
+# temperature/duration, waits for the IncubationsAdmin role to record a
+# success/failure per vial, then calls one of the two functions below (once
+# both the lock timer AND the admin recording are done — see each engine's
+# resolveTray()) to build and upload all 12 files in one shot. The actual
+# file-selection/truncation/noise logic lives in incubations.py; this is
+# just the per-mission request/response plumbing + Drive upload, mirroring
+# whale_generate_lcms_spectra's shape.
+# ======================================================================
+
+def _build_incubation_vial_file(mission, x, y, z, tray_index, vial_index, vial, selected_particle_bins=None):
+    """vial: {reagent, controlType, temperatureC, durationMinutes, outcome
+    (the recorded IncubationsAdmin call)}. selected_particle_bins is the
+    TRAY's own choice (one selection shared by all 12 vials) — WhiteWhale
+    only; always None for HIVE, which has no FACS bucket model at all.
+    Returns (filename_tag, content, mimetype, effective_outcome)."""
+    reagent = vial["reagent"]
+    control_type = vial["controlType"]
+    temperature_c = vial["temperatureC"]
+    duration_minutes = vial["durationMinutes"]
+    recorded_outcome = vial["outcome"]
+
+    outcome, df, note = incubations.generate_vial_output(
+        control_type, recorded_outcome, reagent, temperature_c, duration_minutes,
+        x, y, z, selected_particle_bins=selected_particle_bins
+    )
+
+    header = _build_file_header(
+        mission=mission, instrument="Incubations",
+        x=x, y=y, z=z, volume_ml=incubations.VIAL_VOLUME_ML, sample_type="bulk"
+    )
+    extra_header = (
+        f"# Reagent: {reagent}\n"
+        f"# Control Type: {control_type}\n"
+        f"# Requested Temperature (C): {temperature_c}\n"
+        f"# Requested Duration (min): {duration_minutes}\n"
+        f"# Outcome: {outcome}\n"
+    )
+    reagent_stem = "".join(ch for ch in reagent if ch.isalnum())
+    tag = f"Tray{tray_index}_Vial{vial_index}_{reagent_stem}_{control_type}_{outcome}"
+
+    if df is None:
+        content = header + extra_header + f"# {note}\n"
+        return tag, content, "text/plain", outcome
+
+    content = header + extra_header + df.to_csv(index=False)
+    return tag, content, "text/csv", outcome
+
+
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
-def hive_analyze_sample_incubation(req: https_fn.Request) -> https_fn.Response:
-    return _handle_analysis_request(req, "Incubation", requires_reagent=True)
+def hive_generate_incubation_tray(req: https_fn.Request) -> https_fn.Response:
+    """Builds and uploads all 12 of one tray's vial result files in one
+    call, once base-station-engine.js's resolveTray() has confirmed both the
+    lock timer elapsed and IncubationsAdmin recorded every vial's outcome.
+    No selectedParticleBins here — HIVE has no FACS/bucket model, so every
+    vial's bottom-3-bucket check is simply skipped (see incubations.py)."""
+    data = req.get_json(silent=True)
+    if not data:
+        return https_fn.Response("Missing JSON body", status=400)
+
+    group = data.get("group", "HIVE")
+    if group != "HIVE":
+        return https_fn.Response(f"Unknown group for incubations: {group}", status=400)
+
+    drone_id = data.get("droneId")
+    origin = data.get("originPosition") or {}
+    tray_index = data.get("trayIndex")
+    vials = data.get("vials") or []
+
+    if not drone_id:
+        return https_fn.Response("Missing droneId", status=400)
+    if not vials:
+        return https_fn.Response("Missing vials", status=400)
+
+    x_m, y_m, z_m = origin.get("x", 0), origin.get("y", 0), origin.get("z", 0)
+
+    results = []
+    for vial_index, vial in enumerate(vials, start=1):
+        tag, content, mimetype, outcome = _build_incubation_vial_file(
+            "HIVE", x_m, y_m, z_m, tray_index, vial_index, vial
+        )
+        ext = "csv" if mimetype == "text/csv" else "txt"
+        filename = f"{drone_id}_Incubation_{tag}.{ext}"
+        try:
+            file_id = upload_to_drive_with_retries(GROUP_DRIVE_FOLDERS["HIVE"], filename, content, mimetype=mimetype)
+            results.append({"filename": filename, "driveFileId": file_id, "outcome": outcome})
+        except Exception as err:  # noqa: BLE001 - log and continue, same pattern as whale_generate_lcms_spectra
+            print(f"Incubation vial upload failed for {filename}: {err}")
+            results.append({"filename": filename, "outcome": outcome, "failed": True})
+
+    return https_fn.Response(
+        json.dumps({"status": "ok", "vials": results}),
+        status=200,
+        content_type="application/json",
+    )
 
 
 # ======================================================================
@@ -508,9 +620,10 @@ def whale_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
 # says so — "Dissolved Water Fraction" uses the bulk-water formula (and
 # floods out any other bucket selected alongside it); specific size buckets
 # use the particle formula against the REAL FACS-sorted counts
-# (facsBinTotals in the request body). FTIR Spectra and Incubations have no
-# in-scope rows and stay on the old placeholder path; LCMS spectra never
-# reaches this handler at all — see whale_generate_lcms_spectra below.
+# (facsBinTotals in the request body). FTIR Spectra has no in-scope rows and
+# stays on the old placeholder path; LCMS spectra and Incubations never
+# reach this handler at all — see whale_generate_lcms_spectra and
+# whale_generate_incubation_tray below.
 #
 # WhiteWhale's station x,y is the tether's own confirmed drop location
 # (tetherX/tetherY, set on the "Seafloor Scan" tab) — every call here reads
@@ -653,10 +766,10 @@ def whale_facs_sample(req: https_fn.Request) -> https_fn.Response:
     )
 
 
-def _generate_whale_analysis_file(instrument, station_id, filtration_number, size_bins, volume_l, depth_m, reagent=None):
+def _generate_whale_analysis_file(instrument, station_id, filtration_number, size_bins, volume_l, depth_m):
     """Placeholder data generator for whichever instruments
     instrument_has_concentration_data() says have no real reporting yet
-    (FTIR Spectra, Incubations) — just echoes the received inputs."""
+    (FTIR Spectra) — just echoes the received inputs."""
     lines = [
         f"Instrument: {instrument}",
         f"Station: {station_id}",
@@ -664,10 +777,8 @@ def _generate_whale_analysis_file(instrument, station_id, filtration_number, siz
         f"Size bin(s): {', '.join(size_bins)}",
         f"Volume filtered (L): {volume_l}",
         f"Station depth (m): {depth_m}",
+        f"Analyzed (UTC): {datetime.now(timezone.utc).isoformat()}",
     ]
-    if reagent is not None:
-        lines.append(f"Reagent: {reagent}")
-    lines.append(f"Analyzed (UTC): {datetime.now(timezone.utc).isoformat()}")
     return "\n".join(lines) + "\n"
 
 
@@ -679,7 +790,7 @@ def _generate_whale_analysis_file(instrument, station_id, filtration_number, siz
 _WEBSITE_BIN_TO_PARTICLE_BIN = {"lt0.5um": "<0.5um"}
 
 
-def _handle_whale_analysis_request(req, instrument, requires_reagent=False):
+def _handle_whale_analysis_request(req, instrument):
     data = req.get_json(silent=True)
     if not data:
         return https_fn.Response("Missing JSON body", status=400)
@@ -694,7 +805,6 @@ def _handle_whale_analysis_request(req, instrument, requires_reagent=False):
     size_bins = data.get("sizeBins")
     volume_l = data.get("volumeL")
     depth_m = data.get("depthM")
-    reagent = data.get("reagent")
     x_m = data.get("xM", 0)
     y_m = data.get("yM", 0)
     facs_bin_totals = data.get("facsBinTotals") or {}
@@ -703,8 +813,6 @@ def _handle_whale_analysis_request(req, instrument, requires_reagent=False):
         return https_fn.Response("Missing stationId", status=400)
     if not size_bins or not isinstance(size_bins, list):
         return https_fn.Response("Missing sizeBins (expected a non-empty list)", status=400)
-    if requires_reagent and not reagent:
-        return https_fn.Response("Missing reagent for incubation", status=400)
 
     name_stem = _whale_station_stem(station_label, station_id)
     instrument_stem = "".join(ch for ch in instrument if ch.isalnum())
@@ -741,7 +849,7 @@ def _handle_whale_analysis_request(req, instrument, requires_reagent=False):
             x=x_m, y=y_m, z=depth_m, volume_ml=(volume_l or 0) * 1000, sample_type=sample_type
         )
         body = _generate_whale_analysis_file(
-            instrument, station_id, filtration_number, size_bins, volume_l, depth_m, reagent
+            instrument, station_id, filtration_number, size_bins, volume_l, depth_m
         )
         content = header + body
         file_id = upload_to_drive(
@@ -760,7 +868,6 @@ def _handle_whale_analysis_request(req, instrument, requires_reagent=False):
                 "sizeBins": size_bins,
                 "volumeL": volume_l,
                 "depthM": depth_m,
-                "reagent": reagent,
             },
         }),
         status=200,
@@ -851,6 +958,11 @@ def whale_generate_lcms_spectra(req: https_fn.Request) -> https_fn.Response:
     name_stem = _whale_station_stem(station_label, station_id)
     bins_stem = "+".join(size_bins)
     filenames = []
+    failed_count = 0
+    # One file's upload failing (even after upload_to_drive_with_retries'
+    # own retries) must not discard every OTHER spectrum in this batch —
+    # keep going and report back exactly how many made it, instead of
+    # letting a single exception abort the whole request.
     for i, (header_lines, mz, relabund, _category) in enumerate(spectra, start=1):
         filename = f"{name_stem}_Filtration{filtration_number}_{bins_stem}_LCMSSpectra_{workup}_{i}.csv"
         header = _build_file_header(
@@ -860,11 +972,17 @@ def whale_generate_lcms_spectra(req: https_fn.Request) -> https_fn.Response:
         extra_header = "\n".join(header_lines) + "\n"
         rows = "mz,Rel. Abundance\n" + "\n".join(f"{m:.5f},{r:.5f}" for m, r in zip(mz, relabund))
         content = header + extra_header + rows + "\n"
-        file_id = upload_to_drive(GROUP_DRIVE_FOLDERS["WhiteWhale"], filename, content, mimetype="text/csv")
-        filenames.append({"filename": filename, "driveFileId": file_id})
+        try:
+            file_id = upload_to_drive_with_retries(
+                GROUP_DRIVE_FOLDERS["WhiteWhale"], filename, content, mimetype="text/csv"
+            )
+            filenames.append({"filename": filename, "driveFileId": file_id})
+        except Exception as err:  # noqa: BLE001 - log and continue, see comment above
+            print(f"LCMS spectra upload failed for {filename} after retries: {err}")
+            failed_count += 1
 
     return https_fn.Response(
-        json.dumps({"status": "ok", "filenames": filenames}),
+        json.dumps({"status": "ok", "filenames": filenames, "failedCount": failed_count}),
         status=200,
         content_type="application/json",
     )
@@ -896,8 +1014,59 @@ def whale_analyze_sample_ic(req: https_fn.Request) -> https_fn.Response:
 
 
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
-def whale_analyze_sample_incubation(req: https_fn.Request) -> https_fn.Response:
-    return _handle_whale_analysis_request(req, "Incubations", requires_reagent=True)
+def whale_generate_incubation_tray(req: https_fn.Request) -> https_fn.Response:
+    """WhiteWhale half of the Incubations carousel pipeline — see the
+    docstring above hive_generate_incubation_tray. The only WhiteWhale-
+    specific addition is selectedParticleBins (one tray-wide choice, shared
+    by all 12 vials) so incubations.py can apply the bottom-3-bucket
+    auto-fail rule for Standard vials (HIVE has no FACS/bucket model, so it
+    never sends this)."""
+    data = req.get_json(silent=True)
+    if not data:
+        return https_fn.Response("Missing JSON body", status=400)
+
+    group = data.get("group", "WhiteWhale")
+    if group != "WhiteWhale":
+        return https_fn.Response(f"Unknown group for incubations: {group}", status=400)
+
+    station_id = data.get("stationId")
+    station_label = data.get("stationLabel") or station_id
+    filtration_number = data.get("filtrationNumber")
+    tray_index = data.get("trayIndex")
+    depth_m = data.get("depthM", 0)
+    x_m = data.get("xM", 0)
+    y_m = data.get("yM", 0)
+    vials = data.get("vials") or []
+    selected_particle_bins = data.get("selectedParticleBins") or []
+
+    if not station_id:
+        return https_fn.Response("Missing stationId", status=400)
+    if not vials:
+        return https_fn.Response("Missing vials", status=400)
+
+    name_stem = _whale_station_stem(station_label, station_id)
+    results = []
+    for vial_index, vial in enumerate(vials, start=1):
+        tag, content, mimetype, outcome = _build_incubation_vial_file(
+            "White Whale", x_m, y_m, depth_m, tray_index, vial_index, vial,
+            selected_particle_bins=selected_particle_bins
+        )
+        ext = "csv" if mimetype == "text/csv" else "txt"
+        filename = f"{name_stem}_Filtration{filtration_number}_Incubation_{tag}.{ext}"
+        try:
+            file_id = upload_to_drive_with_retries(
+                GROUP_DRIVE_FOLDERS["WhiteWhale"], filename, content, mimetype=mimetype
+            )
+            results.append({"filename": filename, "driveFileId": file_id, "outcome": outcome})
+        except Exception as err:  # noqa: BLE001 - log and continue, same pattern as whale_generate_lcms_spectra
+            print(f"Incubation vial upload failed for {filename}: {err}")
+            results.append({"filename": filename, "outcome": outcome, "failed": True})
+
+    return https_fn.Response(
+        json.dumps({"status": "ok", "vials": results}),
+        status=200,
+        content_type="application/json",
+    )
 
 
 # ======================================================================
@@ -951,6 +1120,34 @@ def delete_collection(collection_ref, batch_size=100):
         delete_collection(collection_ref, batch_size)
 
 
+def _initial_incubation_tray():
+    """One carousel slot — 'unused' until a participant configures and
+    submits all incubations.VIALS_PER_TRAY vials; 'complete' once
+    IncubationsAdmin has recorded every vial's outcome AND the lock timer
+    has elapsed AND the files have uploaded. One-time use: a tray never
+    returns to 'unused' once it leaves that state (see each engine's own
+    submitTray()/resolveTray())."""
+    return {
+        "status": "unused",
+        "vials": [None] * incubations.VIALS_PER_TRAY,
+        "selectedParticleBins": [],  # WhiteWhale only — [] is a no-op for HIVE
+        "fundingDroneId": None,      # HIVE only — null is a no-op for WhiteWhale
+        "submittedAt": None,
+        "lockEndsAt": None,
+        "timerElapsed": False,
+        "adminResolvedAt": None,
+        "filesGenerated": False,
+        "results": None,
+    }
+
+
+def _initial_incubation_carousel():
+    """Must match initialIncubationCarousel() in both
+    hive-drone-explorer/base-station-engine.js and
+    whitewhale-tether/tether-engine.js."""
+    return {"trays": [_initial_incubation_tray() for _ in range(incubations.TRAYS_PER_CAROUSEL)]}
+
+
 def _initial_base_station_state():
     """Must match initialBaseStationState() in
     js/games/hive-drone-explorer/base-station-engine.js."""
@@ -958,10 +1155,10 @@ def _initial_base_station_state():
         "selectedDroneId": None,
         "volumeToAnalyzeL": None,
         "instrument": None,
-        "reagent": None,
         "stationStatus": "standby",
         "currentRun": None,
         "statusLog": [],
+        "incubationCarousel": _initial_incubation_carousel(),
         "lastUpdated": firestore.SERVER_TIMESTAMP,
     }
 
@@ -1005,6 +1202,7 @@ def _initial_tether_stations():
             "collectingEndsAt": None,
             "lastCollection": None,
             "cytometer": {"status": "operational", "totalVolumeFilteredL": 0},
+            "incubationCarousel": _initial_incubation_carousel(),
         }
         for i in range(1, STATION_COUNT + 1)
     ]
@@ -1021,11 +1219,11 @@ def _initial_whale_advanced_state():
         "facsBinTotals": None,
         "facsCellTotals": None,
         "facsVesicleTotals": None,
+        "incubationVolumeUsedL": 0,
         "sizeBinsUsed": [],
         "selectedSizeBins": [],
         "selectedInstrument": None,
         "selectedWorkup": None,
-        "selectedReagent": None,
         "currentRun": None,
         "statusLog": [],
         "lastUpdated": firestore.SERVER_TIMESTAMP,

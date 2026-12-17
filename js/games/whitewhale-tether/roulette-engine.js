@@ -123,7 +123,8 @@ async function resolveRequest() {
   if (!request) return;
 
   let filenames = [];
-  let uploadFailed = false;
+  let failedCount = 0;
+  let requestFailed = false;
   if (request.nSpectra > 0) {
     try {
       const response = await fetch(TETHER_CONFIG.GENERATE_LCMS_SPECTRA_URL, {
@@ -149,9 +150,19 @@ async function resolveRequest() {
       if (!response.ok) throw new Error(`Cloud Function HTTP ${response.status}: ${rawResponse.slice(0, 200)}`);
       const result = JSON.parse(rawResponse);
       filenames = result.filenames || [];
+      // whale_generate_lcms_spectra retries each file's upload a couple of
+      // times before giving up on it, and never lets one failed file abort
+      // the rest of the batch — failedCount reflects any that still
+      // couldn't be uploaded after those retries, not a reason to treat
+      // the whole spin as a loss.
+      failedCount = result.failedCount || 0;
     } catch (err) {
+      // The fetch/Cloud-Function call itself failed outright (network
+      // error, CORS, a crash before any response was sent) — nothing at
+      // all is known to have uploaded.
       console.error(`LCMS spectra generation failed for ${GROUP}/${request.stationId}`, err);
-      uploadFailed = true;
+      requestFailed = true;
+      failedCount = request.nSpectra;
     }
   }
 
@@ -161,8 +172,10 @@ async function resolveRequest() {
   let log = adv?.statusLog || [];
   if (request.nSpectra <= 0) {
     log = [{ message: `Roulette spin failed (${request.rouletteColor} ${request.rouletteNumber}) — LCMS spectra instrument returned 0 spectra.`, at: Date.now() }, ...log].slice(0, 20);
-  } else if (uploadFailed) {
-    log = [{ message: `LCMS spectra upload failed after roulette spin ${request.rouletteColor} ${request.rouletteNumber} (${request.nSpectra} spectra expected).`, at: Date.now() }, ...log].slice(0, 20);
+  } else if (requestFailed) {
+    log = [{ message: `LCMS spectra generation request failed after roulette spin ${request.rouletteColor} ${request.rouletteNumber} (${request.nSpectra} spectra expected, 0 uploaded).`, at: Date.now() }, ...log].slice(0, 20);
+  } else if (failedCount > 0) {
+    log = [{ message: `LCMS spectra analysis partially complete — ${filenames.length} of ${request.nSpectra} spectra uploaded, ${failedCount} failed (roulette: ${request.rouletteColor} ${request.rouletteNumber}).`, at: Date.now() }, ...log].slice(0, 20);
   } else {
     log = [{ message: `LCMS spectra analysis complete — ${filenames.length} spectra uploaded (roulette: ${request.rouletteColor} ${request.rouletteNumber}).`, at: Date.now() }, ...log].slice(0, 20);
   }

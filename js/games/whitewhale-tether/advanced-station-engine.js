@@ -11,7 +11,7 @@
 // in Drive as soon as that stage ends), then FACS on whatever volume is left
 // (bin totals only — becomes the numbers shown on the size-bin buttons).
 // Mirrors HIVE's base-station-engine.js otherwise: setup fields (size
-// bins/instrument/reagent) persist immediately; "Analyze Sample" locks them
+// bins/instrument) persist immediately; "Analyze Sample" locks them
 // into a currentRun and drives a client-side setTimeout, with catch-up on
 // load. The tether doc owns each station's `cytometer` wear/status; this
 // engine calls into tether-engine.js to read/mutate it.
@@ -24,7 +24,9 @@ import {
 import {
   TETHER_CONFIG, facsSeconds, cytometerBreakProbability, cytometerWearStatus, formatDurationShort
 } from "./config.js";
-import { getTetherSnapshot, updateStationCytometer } from "./tether-engine.js";
+import {
+  getTetherSnapshot, updateStationCytometer, updateStationIncubationTray, claimIncubationTrayForGeneration
+} from "./tether-engine.js";
 
 const GROUP = "WhiteWhale";
 const SIZE_BIN_LABELS = TETHER_CONFIG.SIZE_BINS.reduce((map, b) => {
@@ -63,11 +65,11 @@ function initialAdvancedState() {
     facsBinTotals: null,       // { [particleBin]: count } — shown on the bin buttons once FACS finishes
     facsCellTotals: null,      // { [particleBin]: count } — same draw as facsBinTotals, cells only
     facsVesicleTotals: null,   // { [particleBin]: count } — same draw as facsBinTotals, vesicles only
+    incubationVolumeUsedL: 0,  // litres already drawn from Dissolved Water Fraction by submitted incubation trays
     sizeBinsUsed: [],
     selectedSizeBins: [],      // multi-select: combine several bins into one analysis
     selectedInstrument: null,
     selectedWorkup: null,      // only meaningful when instrument === "LCMS spectra"
-    selectedReagent: null,
     currentRun: null,
     statusLog: []
   };
@@ -150,11 +152,11 @@ export async function beginFiltration(stationId, volumeL) {
     facsBinTotals: null,
     facsCellTotals: null,
     facsVesicleTotals: null,
+    incubationVolumeUsedL: 0,
     sizeBinsUsed: [],
     selectedSizeBins: [],
     selectedInstrument: null,
     selectedWorkup: null,
-    selectedReagent: null,
     currentRun: {
       type: "flow_cytometer",
       stationId,
@@ -171,22 +173,27 @@ export async function beginFiltration(stationId, volumeL) {
   scheduleTick(now + fcDurationSeconds * 1000);
 }
 
-// ===================== Size bin / instrument / reagent setup =====================
+// ===================== Size bin / instrument setup =====================
 // All no-ops outside "awaiting_analysis" — nothing to configure while
 // filtering, analyzing, or idle.
 
 /**
  * Toggles one size bin (or "dissolved") in the multi-select set.
- * "dissolved" can't be combined with (or used solo under) "LCMS spectra" —
- * mixing in bulk water would flood a per-bucket particle count that
- * instrument specifically needs, so it's blocked outright rather than just
- * flooding the result the way it does for every other instrument.
+ * "dissolved" can't be combined with (or used solo under) "LCMS spectra" or
+ * "Incubations" — LCMS spectra needs a per-bucket particle count instead of
+ * a bulk reading, and Incubations draws its water from the Dissolved Water
+ * Fraction budget automatically (see submitIncubationTray) rather than it
+ * being a selectable size bucket at all. Both are blocked outright rather
+ * than just flooding the result the way "dissolved" does for every other
+ * instrument.
  */
 export async function selectSizeBin(binId) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") return;
   if ((adv.sizeBinsUsed || []).includes(binId)) return;
-  if (binId === "dissolved" && adv.selectedInstrument === "LCMS spectra") return;
+  if (binId === "dissolved" && (adv.selectedInstrument === "LCMS spectra" || adv.selectedInstrument === "Incubations")) {
+    return;
+  }
 
   const selected = adv.selectedSizeBins || [];
   const nextSelected = selected.includes(binId)
@@ -199,12 +206,12 @@ export async function selectInstrument(instrument) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") return;
   const patch = { selectedInstrument: instrument };
-  if (instrument !== "Incubations") patch.selectedReagent = null;
   if (instrument !== "LCMS spectra") {
     patch.selectedWorkup = null;
-  } else {
-    // Switching to LCMS spectra drops "dissolved" from the current
-    // selection if it was already chosen under a different instrument.
+  }
+  if (instrument === "LCMS spectra" || instrument === "Incubations") {
+    // Both drop "dissolved" from the current selection if it was already
+    // chosen under a different instrument.
     const selected = adv.selectedSizeBins || [];
     if (selected.includes("dissolved")) {
       patch.selectedSizeBins = selected.filter((b) => b !== "dissolved");
@@ -219,12 +226,6 @@ export async function selectWorkup(workup) {
   const adv = await getAdvanced();
   if (!adv || adv.phase !== "awaiting_analysis") return;
   await saveAdvanced({ selectedWorkup: workup });
-}
-
-export async function selectReagent(reagent) {
-  const adv = await getAdvanced();
-  if (!adv || adv.phase !== "awaiting_analysis") return;
-  await saveAdvanced({ selectedReagent: reagent });
 }
 
 // ===================== Analyze Sample =====================
@@ -300,9 +301,6 @@ export async function startAnalysis() {
     throw new Error("One of the selected bins has already been analyzed for this sample.");
   }
   if (!adv.selectedInstrument) throw new Error("Select an instrument.");
-  if (adv.selectedInstrument === "Incubations" && !adv.selectedReagent) {
-    throw new Error("Select a reagent for incubation.");
-  }
 
   const t = await getTetherSnapshot();
   const station = findStation(t, adv.lockedStationId);
@@ -311,6 +309,9 @@ export async function startAnalysis() {
   if (adv.selectedInstrument === "LCMS spectra") {
     await startLcmsSpectraRequest(adv, selectedBins, station);
     return;
+  }
+  if (adv.selectedInstrument === "Incubations") {
+    throw new Error("Open the Incubations carousel and submit a tray instead of Analyze Sample.");
   }
 
   const now = Date.now();
@@ -325,7 +326,6 @@ export async function startAnalysis() {
       stationId: adv.lockedStationId,
       sizeBins: selectedBins,
       instrument: adv.selectedInstrument,
-      reagent: adv.selectedInstrument === "Incubations" ? adv.selectedReagent : null,
       volumeL: adv.requestedVolumeL,
       startedAt: now,
       endsAt: now + durationSeconds * 1000
@@ -363,11 +363,11 @@ export async function ejectSample() {
     facsBinTotals: null,
     facsCellTotals: null,
     facsVesicleTotals: null,
+    incubationVolumeUsedL: 0,
     sizeBinsUsed: [],
     selectedSizeBins: [],
     selectedInstrument: null,
     selectedWorkup: null,
-    selectedReagent: null,
     currentRun: null,
     statusLog: appendLog(adv.statusLog, `${label} ejected. Returning to standby.`)
   });
@@ -395,6 +395,10 @@ async function tick() {
   }
   if (run.type === "facs_sorting") {
     await finishFacsSorting(adv, run, station, t);
+    return;
+  }
+  if (run.type === "incubation") {
+    await markTrayTimerElapsed(run.stationId, run.trayIndex);
     return;
   }
   await finishAnalysis(adv, run, station, t);
@@ -527,8 +531,7 @@ async function finishAnalysis(adv, run, station, t) {
         // instruments must report against these exact numbers, not
         // recompute their own, so the sample stays self-consistent with
         // what the bin buttons already showed the player.
-        facsBinTotals: adv.facsBinTotals,
-        ...(run.reagent ? { reagent: run.reagent } : {})
+        facsBinTotals: adv.facsBinTotals
       })
     });
     const rawResponse = await response.text();
@@ -567,11 +570,11 @@ export async function releaseOrContinueStation(sizeBinsUsed, log, stationLabel) 
       facsBinTotals: null,
       facsCellTotals: null,
       facsVesicleTotals: null,
+      incubationVolumeUsedL: 0,
       sizeBinsUsed: [],
       selectedSizeBins: [],
       selectedInstrument: null,
       selectedWorkup: null,
-      selectedReagent: null,
       currentRun: null,
       statusLog: log
     });
@@ -582,10 +585,210 @@ export async function releaseOrContinueStation(sizeBinsUsed, log, stationLabel) 
       selectedSizeBins: [],
       selectedInstrument: null,
       selectedWorkup: null,
-      selectedReagent: null,
       currentRun: null,
       statusLog: log
     });
+  }
+}
+
+// ===================== Incubations carousel =====================
+// 5 trays x 12 vials per station (TETHER_CONFIG.INCUBATION_*), 30 mL/vial —
+// drawn from the Dissolved Water Fraction budget (the current sample's
+// requestedVolumeL, minus incubationVolumeUsedL already spent) rather than
+// a specific particle size bin. A Standard (non-control) vial also needs
+// the tray's own selected size bins to cover the bottom 3 particle buckets
+// (incubations.py enforces this; see TETHER_CONFIG.INCUBATION_STANDARD_
+// REQUIRED_BINS) or it auto-fails regardless of what IncubationsAdmin
+// records. Otherwise this mirrors base-station-engine.js's carousel
+// exactly — see that file's own docstring for the two-trigger (timer +
+// admin) resolution design and why claimIncubationTrayForGeneration() must
+// be a transaction.
+
+/** Writes one vial's configuration into a not-yet-submitted tray. */
+export async function configureIncubationVial(trayIndex, vialIndex, vialConfig) {
+  const adv = await getAdvanced();
+  if (!adv || adv.phase !== "awaiting_analysis") {
+    throw new Error("No filtered sample is ready for incubations.");
+  }
+  const t = await getTetherSnapshot();
+  const station = findStation(t, adv.lockedStationId);
+  const tray = station?.incubationCarousel?.trays?.[trayIndex];
+  if (!tray || tray.status !== "unused") throw new Error("This tray is not available to configure.");
+
+  const vials = tray.vials.map((v, i) => (i === vialIndex ? { ...vialConfig, outcome: null } : v));
+  await updateStationIncubationTray(adv.lockedStationId, trayIndex, { vials });
+}
+
+/** Submits a fully-configured tray, drawing VIALS_PER_TRAY*VIAL_VOLUME_ML
+ * mL from the Dissolved Water Fraction budget and locking the whole group
+ * for the scaled duration of its longest vial — same lock as Flow
+ * Cytometer/FACS/analysis/LCMS Spectra's roulette wait. */
+export async function submitIncubationTray(trayIndex) {
+  const adv = await getAdvanced();
+  if (!adv || adv.phase !== "awaiting_analysis") {
+    throw new Error("No filtered sample is ready for incubations.");
+  }
+  if (adv.selectedInstrument !== "Incubations") throw new Error("Select Incubations as the instrument.");
+  const selectedBins = adv.selectedSizeBins || [];
+  if (selectedBins.length === 0) throw new Error("Select at least one size bin.");
+  const usedSet = new Set(adv.sizeBinsUsed || []);
+  if (selectedBins.some((b) => usedSet.has(b))) {
+    throw new Error("One of the selected bins has already been analyzed for this sample.");
+  }
+
+  const t = await getTetherSnapshot();
+  const station = findStation(t, adv.lockedStationId);
+  if (!station) throw new Error("Station not found.");
+
+  const tray = station.incubationCarousel.trays[trayIndex];
+  if (!tray || tray.status !== "unused") throw new Error("This tray is not available.");
+  if (tray.vials.some((v) => !v)) {
+    throw new Error(`Configure all ${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials before submitting.`);
+  }
+
+  const requiredL = (TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY * TETHER_CONFIG.INCUBATION_VIAL_VOLUME_ML) / 1000;
+  const usedL = adv.incubationVolumeUsedL || 0;
+  const availableL = (adv.requestedVolumeL || 0) - usedL;
+  if (availableL + 1e-9 < requiredL) {
+    throw new Error(
+      `Only ${availableL.toFixed(3)} L remain in the Dissolved Water Fraction — incubations need ${requiredL} L.`
+    );
+  }
+
+  const now = Date.now();
+  const longestMinutes = Math.max(...tray.vials.map((v) => v.durationMinutes));
+  const lockSeconds = longestMinutes * TETHER_CONFIG.INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE;
+  const endsAt = now + lockSeconds * 1000;
+  const particleBins = selectedBins.map((b) => SIZE_BIN_PARTICLE_KEY[b]).filter(Boolean);
+
+  await updateStationIncubationTray(adv.lockedStationId, trayIndex, {
+    status: "locked",
+    selectedParticleBins: particleBins,
+    stationLabel: station.label,
+    filtrationNumber: adv.currentFiltrationNumber,
+    depthM: station.assignedDepthM,
+    xM: t?.tetherX,
+    yM: t?.tetherY,
+    submittedAt: now,
+    lockEndsAt: endsAt,
+    timerElapsed: false,
+    adminResolvedAt: null,
+    filesGenerated: false,
+    results: null
+  });
+
+  const sizeBinsUsed = [...new Set([...(adv.sizeBinsUsed || []), ...selectedBins])];
+  await saveAdvanced({
+    phase: "incubation_running",
+    sizeBinsUsed,
+    selectedSizeBins: [],
+    selectedInstrument: null,
+    incubationVolumeUsedL: usedL + requiredL,
+    currentRun: { type: "incubation", stationId: adv.lockedStationId, trayIndex, startedAt: now, endsAt },
+    statusLog: appendLog(
+      adv.statusLog,
+      `Incubation Tray ${trayIndex + 1} started at ${station.label} — ` +
+      `${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} vials, ${requiredL} L from Dissolved Water Fraction.`
+    )
+  });
+  scheduleTick(endsAt);
+}
+
+async function markTrayTimerElapsed(stationId, trayIndex) {
+  const tray = await updateStationIncubationTray(stationId, trayIndex, { timerElapsed: true });
+  if (tray?.adminResolvedAt) {
+    await resolveTray(stationId, trayIndex);
+    return;
+  }
+  const adv = await getAdvanced();
+  if (adv) {
+    await saveAdvanced({
+      statusLog: appendLog(
+        adv.statusLog,
+        `Incubation Tray ${trayIndex + 1} incubation time complete — awaiting IncubationsAdmin to record results.`
+      )
+    });
+  }
+}
+
+/** Called by incubations-admin.html once every vial in this tray has a
+ * recorded success/failure. outcomes: array of INCUBATION_VIALS_PER_TRAY
+ * "success"|"failed". */
+export async function recordIncubationTrayOutcomes(stationId, trayIndex, outcomes) {
+  const t = await getTetherSnapshot();
+  const station = findStation(t, stationId);
+  const tray = station?.incubationCarousel?.trays?.[trayIndex];
+  if (!tray || tray.status !== "locked") throw new Error("This tray is not awaiting results.");
+  if (!Array.isArray(outcomes) || outcomes.length !== tray.vials.length) {
+    throw new Error("Must record an outcome for every vial.");
+  }
+
+  const vials = tray.vials.map((v, i) => ({ ...v, outcome: outcomes[i] }));
+  const updated = await updateStationIncubationTray(stationId, trayIndex, { vials, adminResolvedAt: Date.now() });
+  if (updated.timerElapsed) {
+    await resolveTray(stationId, trayIndex);
+  }
+}
+
+/** Generates+uploads all 12 vial files and releases the group lock.
+ * Callable from either trigger (the lock timer, via markTrayTimerElapsed,
+ * or IncubationsAdmin, via recordIncubationTrayOutcomes) — safe to call
+ * from both; claimIncubationTrayForGeneration ensures only the first
+ * caller proceeds. */
+export async function resolveTray(stationId, trayIndex) {
+  const tray = await claimIncubationTrayForGeneration(stationId, trayIndex);
+  if (!tray) return;
+
+  let results = [];
+  let anyFailed = false;
+  try {
+    const response = await fetch(TETHER_CONFIG.GENERATE_INCUBATION_TRAY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        group: GROUP,
+        stationId,
+        stationLabel: tray.stationLabel,
+        filtrationNumber: tray.filtrationNumber,
+        trayIndex,
+        depthM: tray.depthM,
+        xM: tray.xM,
+        yM: tray.yM,
+        vials: tray.vials,
+        selectedParticleBins: tray.selectedParticleBins
+      })
+    });
+    const rawResponse = await response.text();
+    if (!response.ok) throw new Error(`Cloud Function HTTP ${response.status}: ${rawResponse.slice(0, 200)}`);
+    const result = JSON.parse(rawResponse);
+    results = result.vials || [];
+    anyFailed = results.some((r) => r.failed);
+  } catch (err) {
+    console.error(`Incubation tray generation failed for WhiteWhale ${stationId} tray ${trayIndex}`, err);
+    anyFailed = true;
+  }
+
+  await updateStationIncubationTray(stationId, trayIndex, { status: "complete", filesGenerated: true, results });
+
+  const adv = await getAdvanced();
+  const label = `Incubation Tray ${trayIndex + 1}`;
+  const log = appendLog(
+    adv?.statusLog,
+    anyFailed
+      ? `${label} complete with some upload failures — see Drive.`
+      : `${label} complete — ${results.length} vial files uploaded.`
+  );
+  await releaseOrContinueStation(adv?.sizeBinsUsed || [], log, tray.stationLabel || stationId);
+}
+
+/** Defensive catch-up for incubations-admin.html: if a tray is still
+ * "locked" but both conditions are already true (e.g. no WhiteWhale tab
+ * reopened to notice), resolve it now instead of waiting. */
+export async function catchUpIncubationTray(stationId, trayIndex) {
+  const t = await getTetherSnapshot();
+  const tray = findStation(t, stationId)?.incubationCarousel?.trays?.[trayIndex];
+  if (tray?.status === "locked" && tray.timerElapsed && tray.adminResolvedAt) {
+    await resolveTray(stationId, trayIndex);
   }
 }
 

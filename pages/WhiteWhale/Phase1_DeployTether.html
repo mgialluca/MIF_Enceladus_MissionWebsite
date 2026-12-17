@@ -259,6 +259,30 @@
             background: rgba(255,255,255,0.15); color: white; border: 1px solid white;
             border-radius: 4px; padding: 0.35rem 0.7rem; cursor: pointer; white-space: nowrap;
         }
+
+        .incubation-dialog {
+            width: min(95vw, 1100px); max-height: 90vh; overflow-y: auto;
+            background: #0e2234; color: #d7e8f5; border: 1px solid #2f5a7a; border-radius: 8px;
+            padding: 1.5rem;
+        }
+        .incubation-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+        .incubation-hint { color: #9fb3c2; font-size: 0.85rem; margin: 0.25rem 0 1rem; }
+        .incubation-tray-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+        .incubation-tray-btn {
+            background: #1c3c56; color: #a8cbe0; border: none; border-radius: 5px;
+            padding: 0.6rem 0.9rem; font-size: 0.82rem; cursor: pointer; text-align: left;
+        }
+        .incubation-tray-btn.active { background: #3a86b8; color: white; font-weight: bold; }
+        .incubation-tray-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+        table.incubation-vial-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+        table.incubation-vial-table th, table.incubation-vial-table td {
+            border: 1px solid #1c3c56; padding: 0.35rem; text-align: left;
+        }
+        table.incubation-vial-table select, table.incubation-vial-table input {
+            width: 100%; box-sizing: border-box; font-size: 0.8rem;
+        }
+        .incubation-vial-table .duration-cell { display: flex; gap: 0.25rem; }
+        .incubation-dialog-actions { display: flex; gap: 0.75rem; margin-top: 1rem; }
     </style>
 </head>
 <body>
@@ -372,11 +396,8 @@
                         <option value="">— choose —</option>
                     </select>
                 </div>
-                <div id="adv-reagent-row" style="display:none;">
-                    <label for="adv-reagent-select">Reagent</label>
-                    <select id="adv-reagent-select">
-                        <option value="">— choose —</option>
-                    </select>
+                <div id="adv-incubation-row" style="display:none;">
+                    <button type="button" id="adv-open-incubation-btn">Open Incubations Carousel</button>
                 </div>
             </div>
 
@@ -392,6 +413,19 @@
             <p id="adv-feedback" class="feedback-msg" style="margin:0;"></p>
         </div>
     </div>
+
+    <!-- ===================== Incubations carousel popup ===================== -->
+    <dialog id="incubation-dialog" class="incubation-dialog">
+        <h2>Incubations Carousel — <span id="incubation-station-label"></span></h2>
+        <p class="incubation-hint">5 trays, 12 vials each, 30 mL/vial drawn from the Dissolved Water Fraction budget. A Standard vial also needs the tray's chosen size bins to include &lt;0.5 µm, 0.5-1 µm, and 1-5 µm, or it auto-fails. Configure every vial, then submit the whole tray at once — each tray may only be used once.</p>
+        <div class="incubation-tray-row" id="incubation-tray-buttons"></div>
+        <div id="incubation-tray-detail"></div>
+        <div class="incubation-dialog-actions">
+            <button type="button" id="incubation-submit-btn" disabled>Submit Tray</button>
+            <button type="button" id="incubation-close-btn">Close</button>
+        </div>
+        <p id="incubation-feedback" class="feedback-msg"></p>
+    </dialog>
 
     <!-- Big on-screen notification when any flow cytometer breaks -->
     <div id="cytometer-break-banner" class="cytometer-banner" hidden>
@@ -415,8 +449,9 @@
         scanProgress, confirmTetherLocation, DOMAIN_OFFSET_M
       } from "../../js/games/whitewhale-tether/tether-engine.js";
       import {
-        beginFiltration, selectSizeBin, selectInstrument, selectWorkup, selectReagent,
-        startAnalysis, ejectSample, catchUpAdvancedStation, listenToAdvancedStation
+        beginFiltration, selectSizeBin, selectInstrument, selectWorkup,
+        startAnalysis, ejectSample, catchUpAdvancedStation, listenToAdvancedStation,
+        configureIncubationVial, submitIncubationTray
       } from "../../js/games/whitewhale-tether/advanced-station-engine.js";
       import { catchUpRoulette } from "../../js/games/whitewhale-tether/roulette-engine.js";
 
@@ -606,8 +641,7 @@
       const advInstrumentButtonsEl = document.getElementById("adv-instrument-buttons");
       const advWorkupRow = document.getElementById("adv-workup-row");
       const advWorkupSelect = document.getElementById("adv-workup-select");
-      const advReagentRow = document.getElementById("adv-reagent-row");
-      const advReagentSelect = document.getElementById("adv-reagent-select");
+      const advIncubationRow = document.getElementById("adv-incubation-row");
       const advAnalyzeBtn = document.getElementById("adv-analyze-btn");
       const advEjectBtn = document.getElementById("adv-eject-btn");
       const advFeedback = document.getElementById("adv-feedback");
@@ -680,14 +714,8 @@
         selectWorkup(advWorkupSelect.value).catch(console.error);
       });
 
-      TETHER_CONFIG.REAGENTS.forEach((r) => {
-        const opt = document.createElement("option");
-        opt.value = r;
-        opt.textContent = r;
-        advReagentSelect.appendChild(opt);
-      });
-      advReagentSelect.addEventListener("change", () => {
-        selectReagent(advReagentSelect.value).catch(console.error);
+      document.getElementById("adv-open-incubation-btn").addEventListener("click", () => {
+        openIncubationDialog();
       });
 
       function advShowFeedback(message, isError) {
@@ -791,18 +819,29 @@
         advInstrumentPanel.classList.toggle("disabled-panel", !sessionReady);
 
         // Bin buttons are multi-select — a participant can combine several
-        // bins into one analysis — and show the FACS count once it's known
-        // (never for "dissolved", which has no particle count). "Dissolved"
-        // is additionally blocked outright under LCMS spectra — it can't be
-        // combined with (or used solo under) that instrument at all.
-        const blockDissolved = adv?.selectedInstrument === "LCMS spectra";
+        // bins into one analysis — and show the FACS count once it's known.
+        // "Dissolved" shows the remaining Dissolved Water Fraction budget
+        // (litres filtered minus whatever Incubations has already drawn)
+        // instead of a particle count, and is blocked outright under LCMS
+        // spectra or Incubations — neither can combine it with (or use it
+        // solo as) a selectable size bucket the normal way.
+        const blockDissolved = adv?.selectedInstrument === "LCMS spectra" || adv?.selectedInstrument === "Incubations";
         Array.from(advSizeBinButtonsEl.children).forEach((btn) => {
           const binId = btn.dataset.bin;
           const used = sizeBinsUsed.includes(binId);
-          const particleKey = SIZE_BIN_PARTICLE_KEY[binId];
-          const count = particleKey != null ? adv?.facsBinTotals?.[particleKey] : null;
-          btn.textContent = count != null
-            ? `${SIZE_BIN_LABELS[binId]} (${formatParticleCount(count)})`
+          let countLabel = null;
+          if (binId === "dissolved") {
+            if (sessionReady && adv?.requestedVolumeL != null) {
+              const availableL = Math.max(0, (adv.requestedVolumeL || 0) - (adv.incubationVolumeUsedL || 0));
+              countLabel = `${Math.round(availableL * 1000)} mL`;
+            }
+          } else {
+            const particleKey = SIZE_BIN_PARTICLE_KEY[binId];
+            const rawCount = particleKey != null ? adv?.facsBinTotals?.[particleKey] : null;
+            countLabel = rawCount != null ? formatParticleCount(rawCount) : null;
+          }
+          btn.textContent = countLabel != null
+            ? `${SIZE_BIN_LABELS[binId]} (${countLabel})`
             : SIZE_BIN_LABELS[binId];
           btn.classList.toggle("active", selectedBins.includes(binId));
           btn.disabled = !sessionReady || used || (binId === "dissolved" && blockDissolved);
@@ -836,19 +875,19 @@
           advWorkupSelect.disabled = !sessionReady;
         }
 
-        const showReagent = adv?.selectedInstrument === "Incubations";
-        advReagentRow.style.display = showReagent ? "block" : "none";
-        if (showReagent) {
-          advReagentSelect.value = adv?.selectedReagent || "";
-          advReagentSelect.disabled = !sessionReady;
-        }
+        const isIncubation = adv?.selectedInstrument === "Incubations";
+        advIncubationRow.style.display = isIncubation ? "block" : "none";
+        document.getElementById("adv-open-incubation-btn").disabled = !sessionReady;
 
-        // --- Analyze / Eject buttons ---
+        // --- Analyze / Eject buttons (Incubations never uses Analyze Sample
+        // — see the Incubations Carousel instead) ---
         const binsChosenAndUnused = selectedBins.length > 0 && selectedBins.every((b) => !sizeBinsUsed.includes(b));
-        const reagentOk = adv?.selectedInstrument !== "Incubations" || !!adv?.selectedReagent;
         const workupOk = adv?.selectedInstrument !== "LCMS spectra" || !!adv?.selectedWorkup;
-        advAnalyzeBtn.disabled = !(sessionReady && binsChosenAndUnused && !!adv?.selectedInstrument && reagentOk && workupOk);
+        advAnalyzeBtn.disabled = !(sessionReady && binsChosenAndUnused && !!adv?.selectedInstrument && !isIncubation && workupOk);
+        advAnalyzeBtn.style.display = isIncubation ? "none" : "";
         advEjectBtn.disabled = !sessionReady;
+
+        renderIncubationDialog();
 
         // --- Window 5: Data Collection Status — always visible, never greyed ---
         advStatusLogEl.innerHTML = "";
@@ -1115,6 +1154,165 @@
         requestAnimationFrame(frameLoop);
       }
       requestAnimationFrame(frameLoop);
+
+      // ===================== Incubations carousel dialog =====================
+      // openTrayIndex is local, client-side-only UI state (which tray is
+      // currently expanded) — never persisted; configuration itself lives
+      // entirely in Firestore via configureIncubationVial/submitIncubationTray.
+      const incubationDialogEl = document.getElementById("incubation-dialog");
+      const incubationStationLabelEl = document.getElementById("incubation-station-label");
+      const incubationTrayButtonsEl = document.getElementById("incubation-tray-buttons");
+      const incubationTrayDetailEl = document.getElementById("incubation-tray-detail");
+      const incubationSubmitBtn = document.getElementById("incubation-submit-btn");
+      const incubationFeedbackEl = document.getElementById("incubation-feedback");
+      let openTrayIndex = null;
+
+      function incubationShowFeedback(message, isError) {
+        incubationFeedbackEl.textContent = message;
+        incubationFeedbackEl.className = "feedback-msg" + (isError ? " error" : " success");
+      }
+
+      function lockedStation() {
+        return (tether?.stations || []).find((s) => s.id === advanced?.lockedStationId) || null;
+      }
+
+      function openIncubationDialog() {
+        openTrayIndex = null;
+        incubationFeedbackEl.textContent = "";
+        incubationFeedbackEl.className = "feedback-msg";
+        incubationStationLabelEl.textContent = lockedStation()?.label || "";
+        renderIncubationDialog();
+        incubationDialogEl.showModal();
+      }
+      document.getElementById("incubation-close-btn").addEventListener("click", () => {
+        incubationDialogEl.close();
+      });
+
+      const TRAY_STATUS_LABEL = {
+        unused: "Available",
+        locked: "Locked — Running",
+        generating: "Generating Files…",
+        complete: "Complete"
+      };
+
+      function trayConfiguredCount(tray) {
+        return (tray.vials || []).filter((v) => v).length;
+      }
+
+      function renderIncubationTrayDetail(tray, trayIndex) {
+        if (tray.status !== "unused") {
+          const outcomeLines = (tray.vials || [])
+            .map((v, i) => `Vial ${i + 1}: ${v?.reagent || "—"} / ${v?.controlType || "—"} — outcome: ${v?.outcome || "pending"}`)
+            .join("<br>");
+          const resultLines = tray.results
+            ? tray.results.map((r) => `${r.filename}${r.failed ? " (upload failed)" : ""}`).join("<br>")
+            : "";
+          incubationTrayDetailEl.innerHTML = `
+            <p><strong>Status:</strong> ${TRAY_STATUS_LABEL[tray.status] || tray.status}</p>
+            <p>${outcomeLines}</p>
+            ${resultLines ? `<p><strong>Files:</strong><br>${resultLines}</p>` : ""}
+          `;
+          incubationSubmitBtn.disabled = true;
+          return;
+        }
+
+        const rows = tray.vials.map((vial, vialIndex) => {
+          const unit = vial?._durationUnit || "hours";
+          const displayValue = vial
+            ? (unit === "hours" ? vial.durationMinutes / 60 : vial.durationMinutes)
+            : "";
+          return `
+            <tr data-vial="${vialIndex}">
+              <td>${vialIndex + 1}</td>
+              <td>
+                <select class="vial-reagent">
+                  <option value="">— choose —</option>
+                  ${TETHER_CONFIG.REAGENTS.map((r) => `<option value="${r}" ${vial?.reagent === r ? "selected" : ""}>${r}</option>`).join("")}
+                </select>
+              </td>
+              <td>
+                <select class="vial-control-type">
+                  <option value="">— choose —</option>
+                  ${TETHER_CONFIG.INCUBATION_CONTROL_TYPES.map((c) => `<option value="${c}" ${vial?.controlType === c ? "selected" : ""}>${c}</option>`).join("")}
+                </select>
+              </td>
+              <td><input type="number" class="vial-temp" min="${TETHER_CONFIG.INCUBATION_MIN_TEMPERATURE_C}" max="${TETHER_CONFIG.INCUBATION_MAX_TEMPERATURE_C}" step="any" value="${vial?.temperatureC ?? ""}"></td>
+              <td class="duration-cell">
+                <input type="number" class="vial-duration" min="0" step="any" value="${displayValue}">
+                <select class="vial-duration-unit">
+                  <option value="minutes" ${unit === "minutes" ? "selected" : ""}>min</option>
+                  <option value="hours" ${unit === "hours" ? "selected" : ""}>hr</option>
+                </select>
+              </td>
+            </tr>
+          `;
+        }).join("");
+
+        incubationTrayDetailEl.innerHTML = `
+          <table class="incubation-vial-table">
+            <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        `;
+
+        incubationTrayDetailEl.querySelectorAll("tr[data-vial]").forEach((tr) => {
+          const vialIndex = Number(tr.dataset.vial);
+          const commit = () => {
+            const reagent = tr.querySelector(".vial-reagent").value;
+            const controlType = tr.querySelector(".vial-control-type").value;
+            const temperatureC = Number(tr.querySelector(".vial-temp").value);
+            const unit = tr.querySelector(".vial-duration-unit").value;
+            const durationRaw = Number(tr.querySelector(".vial-duration").value);
+            if (!reagent || !controlType || tr.querySelector(".vial-temp").value === "" || !durationRaw) return;
+            const durationMinutes = unit === "hours" ? durationRaw * 60 : durationRaw;
+            if (durationMinutes > TETHER_CONFIG.INCUBATION_MAX_DURATION_MINUTES) return;
+            configureIncubationVial(trayIndex, vialIndex, { reagent, controlType, temperatureC, durationMinutes, _durationUnit: unit })
+              .then(() => renderIncubationDialog())
+              .catch((err) => incubationShowFeedback(err.message, true));
+          };
+          tr.querySelectorAll("select, input").forEach((el) => el.addEventListener("change", commit));
+        });
+
+        incubationSubmitBtn.disabled = trayConfiguredCount(tray) < TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY;
+      }
+
+      function renderIncubationDialog() {
+        if (!incubationDialogEl.open) return;
+        const carousel = lockedStation()?.incubationCarousel;
+        if (!carousel) return;
+
+        incubationTrayButtonsEl.innerHTML = "";
+        carousel.trays.forEach((tray, i) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "incubation-tray-btn" + (openTrayIndex === i ? " active" : "");
+          const statusText = tray.status === "unused"
+            ? `${trayConfiguredCount(tray)}/${TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY} configured`
+            : TRAY_STATUS_LABEL[tray.status] || tray.status;
+          btn.textContent = `Tray ${i + 1} — ${statusText}`;
+          btn.addEventListener("click", () => { openTrayIndex = i; renderIncubationDialog(); });
+          incubationTrayButtonsEl.appendChild(btn);
+        });
+
+        if (openTrayIndex == null) {
+          incubationTrayDetailEl.innerHTML = "<p>Select a tray above.</p>";
+          incubationSubmitBtn.disabled = true;
+          return;
+        }
+        renderIncubationTrayDetail(carousel.trays[openTrayIndex], openTrayIndex);
+      }
+
+      incubationSubmitBtn.addEventListener("click", async () => {
+        incubationFeedbackEl.textContent = "";
+        incubationFeedbackEl.className = "feedback-msg";
+        try {
+          await submitIncubationTray(openTrayIndex);
+          incubationShowFeedback("Tray submitted.", false);
+          incubationDialogEl.close();
+        } catch (err) {
+          incubationShowFeedback(err.message, true);
+        }
+      });
 
       // ===================== Wire up live state =====================
       listenToTether((data) => {

@@ -1,0 +1,231 @@
+<!-- IncubationsAdmin page: records each incubation vial's success/failure, for both
+     missions in one page (separate tabs). See docs/firestore-schema-dronegame.md and
+     docs/firestore-schema-tethergame.md for the Incubations carousel schema. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Incubations Admin</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <style>
+        body {
+            display: block;
+            height: auto;
+            min-height: 100vh;
+            align-items: normal;
+            justify-content: normal;
+            overflow-x: auto;
+        }
+        .login-container { margin: 2rem auto; max-width: 1000px; }
+        .mission-tabs { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
+        .mission-tabs button {
+            background: #1c3c56; color: #a8cbe0; border: none; border-radius: 5px;
+            padding: 0.6rem 1.2rem; cursor: pointer; font-size: 0.9rem;
+        }
+        .mission-tabs button.active { background: #2f9bd6; color: white; font-weight: bold; }
+        .mission-panel { display: none; }
+        .mission-panel.active { display: block; }
+        .tray-card {
+            border: 1px solid #2f5a7a; border-radius: 6px; padding: 1rem; margin-bottom: 1.5rem;
+        }
+        table.vial-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 0.75rem 0; }
+        table.vial-table th, table.vial-table td { border: 1px solid #1c3c56; padding: 0.4rem; text-align: left; }
+        .outcome-choice { display: flex; gap: 1rem; }
+        .outcome-choice label { display: flex; align-items: center; gap: 0.3rem; }
+        .empty-note { color: #9fb3c2; }
+        .feedback-msg.error { color: #ff8a8a; }
+        .feedback-msg.success { color: #8affa0; }
+        .tray-card button.record-btn { padding: 0.5rem 1.2rem; }
+    </style>
+</head>
+<body>
+    <div class="login-container">
+        <h1>Incubations Admin</h1>
+        <p>Record each vial's success or failure once its incubation is complete.</p>
+        <div class="mission-tabs">
+            <button type="button" class="active" data-mission="HIVE">HIVE</button>
+            <button type="button" data-mission="WhiteWhale">WhiteWhale</button>
+        </div>
+        <div class="mission-panel active" id="panel-HIVE"></div>
+        <div class="mission-panel" id="panel-WhiteWhale"></div>
+    </div>
+
+    <script src="../js/auth-guard.js"></script>
+    <script>
+      const user = requireAuth("incubations_admin", null, "../index.html");
+    </script>
+
+    <script type="module">
+      import {
+        getBaseStation, listenToBaseStation, recordIncubationTrayOutcomes as hiveRecordOutcomes,
+        catchUpIncubationTray as hiveCatchUpTray
+      } from "../js/games/hive-drone-explorer/base-station-engine.js";
+
+      import {
+        listenToTether, getTetherSnapshot
+      } from "../js/games/whitewhale-tether/tether-engine.js";
+      import {
+        recordIncubationTrayOutcomes as whaleRecordOutcomes, catchUpIncubationTray as whaleCatchUpTray
+      } from "../js/games/whitewhale-tether/advanced-station-engine.js";
+
+      document.querySelectorAll(".mission-tabs button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".mission-tabs button").forEach((b) => b.classList.remove("active"));
+          document.querySelectorAll(".mission-panel").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById(`panel-${btn.dataset.mission}`).classList.add("active");
+        });
+      });
+
+      function vialSummaryRows(vials) {
+        return vials.map((v, i) => `
+          <tr data-vial="${i}">
+            <td>${i + 1}</td>
+            <td>${v?.reagent || "—"}</td>
+            <td>${v?.controlType || "—"}</td>
+            <td>${v?.temperatureC ?? "—"}</td>
+            <td>${v?.durationMinutes != null ? `${v.durationMinutes} min` : "—"}</td>
+            <td>
+              <div class="outcome-choice">
+                <label><input type="radio" name="outcome-${i}" value="success"> Success</label>
+                <label><input type="radio" name="outcome-${i}" value="failed"> Failed</label>
+              </div>
+            </td>
+          </tr>
+        `).join("");
+      }
+
+      function readOutcomes(card, count) {
+        const outcomes = [];
+        for (let i = 0; i < count; i++) {
+          const checked = card.querySelector(`input[name="outcome-${i}"]:checked`);
+          outcomes.push(checked ? checked.value : null);
+        }
+        return outcomes;
+      }
+
+      // ===================== HIVE =====================
+      const hivePanel = document.getElementById("panel-HIVE");
+
+      function renderHive(bs) {
+        hivePanel.innerHTML = "";
+        const trays = bs?.incubationCarousel?.trays || [];
+        const pending = trays
+          .map((tray, i) => ({ tray, i }))
+          .filter(({ tray }) => tray.status === "locked" && !tray.adminResolvedAt);
+
+        if (pending.length === 0) {
+          hivePanel.innerHTML = '<p class="empty-note">No HIVE incubation trays awaiting results.</p>';
+          return;
+        }
+
+        pending.forEach(({ tray, i }) => {
+          const card = document.createElement("div");
+          card.className = "tray-card";
+          card.innerHTML = `
+            <h3>Tray ${i + 1} — ${tray.fundingDroneId || "—"}</h3>
+            <p>Submitted: ${tray.submittedAt ? new Date(tray.submittedAt).toLocaleString() : "—"}</p>
+            <table class="vial-table">
+              <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
+              <tbody>${vialSummaryRows(tray.vials)}</tbody>
+            </table>
+            <button type="button" class="record-btn">Record Results</button>
+            <p class="feedback-msg"></p>
+          `;
+          const feedback = card.querySelector(".feedback-msg");
+          card.querySelector(".record-btn").addEventListener("click", async () => {
+            feedback.textContent = "";
+            feedback.className = "feedback-msg";
+            const outcomes = readOutcomes(card, tray.vials.length);
+            if (outcomes.some((o) => !o)) {
+              feedback.textContent = "Record an outcome for every vial.";
+              feedback.className = "feedback-msg error";
+              return;
+            }
+            try {
+              await hiveRecordOutcomes(i, outcomes);
+              feedback.textContent = "Recorded.";
+              feedback.className = "feedback-msg success";
+            } catch (err) {
+              feedback.textContent = err.message;
+              feedback.className = "feedback-msg error";
+            }
+          });
+          hivePanel.appendChild(card);
+        });
+      }
+
+      listenToBaseStation((data) => renderHive(data));
+      getBaseStation().then((bs) => {
+        (bs?.incubationCarousel?.trays || []).forEach((tray, i) => {
+          if (tray.status === "locked") hiveCatchUpTray(i).catch(console.error);
+        });
+      });
+
+      // ===================== WhiteWhale =====================
+      const whalePanel = document.getElementById("panel-WhiteWhale");
+
+      function renderWhale(t) {
+        whalePanel.innerHTML = "";
+        const stations = t?.stations || [];
+        const pending = [];
+        stations.forEach((station) => {
+          (station.incubationCarousel?.trays || []).forEach((tray, i) => {
+            if (tray.status === "locked" && !tray.adminResolvedAt) {
+              pending.push({ station, tray, i });
+            }
+          });
+        });
+
+        if (pending.length === 0) {
+          whalePanel.innerHTML = '<p class="empty-note">No WhiteWhale incubation trays awaiting results.</p>';
+          return;
+        }
+
+        pending.forEach(({ station, tray, i }) => {
+          const card = document.createElement("div");
+          card.className = "tray-card";
+          card.innerHTML = `
+            <h3>${station.label} — Tray ${i + 1}</h3>
+            <p>Submitted: ${tray.submittedAt ? new Date(tray.submittedAt).toLocaleString() : "—"}</p>
+            <table class="vial-table">
+              <thead><tr><th>Vial</th><th>Reagent</th><th>Control Type</th><th>Temp (°C)</th><th>Duration</th><th>Outcome</th></tr></thead>
+              <tbody>${vialSummaryRows(tray.vials)}</tbody>
+            </table>
+            <button type="button" class="record-btn">Record Results</button>
+            <p class="feedback-msg"></p>
+          `;
+          const feedback = card.querySelector(".feedback-msg");
+          card.querySelector(".record-btn").addEventListener("click", async () => {
+            feedback.textContent = "";
+            feedback.className = "feedback-msg";
+            const outcomes = readOutcomes(card, tray.vials.length);
+            if (outcomes.some((o) => !o)) {
+              feedback.textContent = "Record an outcome for every vial.";
+              feedback.className = "feedback-msg error";
+              return;
+            }
+            try {
+              await whaleRecordOutcomes(station.id, i, outcomes);
+              feedback.textContent = "Recorded.";
+              feedback.className = "feedback-msg success";
+            } catch (err) {
+              feedback.textContent = err.message;
+              feedback.className = "feedback-msg error";
+            }
+          });
+          whalePanel.appendChild(card);
+        });
+      }
+
+      listenToTether((data) => renderWhale(data));
+      getTetherSnapshot().then((t) => {
+        (t?.stations || []).forEach((station) => {
+          (station.incubationCarousel?.trays || []).forEach((tray, i) => {
+            if (tray.status === "locked") whaleCatchUpTray(station.id, i).catch(console.error);
+          });
+        });
+      });
+    </script>
+</body>
+</html>

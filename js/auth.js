@@ -30,6 +30,8 @@ document.getElementById("login-form").addEventListener("submit", function (e) {
     window.location.href = "pages/admin.html";
   } else if (user.role === "roulette") {
     window.location.href = "pages/roulette.html";
+  } else if (user.role === "incubations_admin") {
+    window.location.href = "pages/incubations-admin.html";
   } else if (user.group === "HIVE") {
     window.location.href = "pages/HIVE/dashboard.html";
   } else if (user.group === "WhiteWhale") {

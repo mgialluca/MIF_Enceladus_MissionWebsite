@@ -33,7 +33,7 @@ export const MISSION_CONFIG = {
   HAZARD_SAMPLE_STEP_M: 5,       // how often a move is checked against the terrain and chimneys
 
   // --- Return-sample trips ---
-  SAMPLE_VOLUME_L: 10,               // volume a drone carries per "Return Sample"
+  SAMPLE_VOLUME_L: 1,                // volume a drone carries per "Return Sample" (bladder max)
   RETURN_TRIP_SPEED_MULTIPLIER: 1,   // multiplies return-leg travel time; uses the same DEBUG_FAST_MODE scaling as normal moves
 
   // --- Base station: advanced data collection ---
@@ -74,9 +74,34 @@ export const MISSION_CONFIG = {
     "Flow Cytometry (FC) is restricted to only 1 mL samples."
   ],
 
-  REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine"],
+  REAGENTS: ["14C-formate", "14C-acetate", "14C-D-glycine", "14C-L-glycine", "14C-DL-glycine"],
 
-  // One Cloud Function per instrument (every GCMS mode included) — see functions/main.py.
+  // --- Incubations carousel (5 trays x 12 vials, 30 mL/vial) — see
+  // incubation-engine.js. Every vial draws from whichever drone funds the
+  // tray — the drone's own bladder just needs >= INCUBATION_VIAL_VOLUME_ML
+  // * INCUBATION_VIALS_PER_TRAY mL remaining; HIVE has no FACS/bucket
+  // model, so (unlike WhiteWhale) a Standard vial's only auto-fail
+  // conditions are the reagent/temperature/location rules in
+  // incubations.py. Must match incubations.py's constants by hand.
+  INCUBATION_TRAYS_PER_CAROUSEL: 5,
+  INCUBATION_VIALS_PER_TRAY: 12,
+  INCUBATION_VIAL_VOLUME_ML: 30,
+  INCUBATION_MAX_DURATION_MINUTES: 72 * 60,
+  INCUBATION_MIN_TEMPERATURE_C: 0,
+  INCUBATION_MAX_TEMPERATURE_C: 100,
+  INCUBATION_CONTROL_TYPES: ["standard", "positive", "negative"],
+  // Lock duration = (the longest vial's requested minutes) x this ratio —
+  // 0 for development; raise it for a real workshop once a real per-minute
+  // scale is decided (see incubation-engine.js's trayLockSeconds()).
+  INCUBATION_LOCK_SECONDS_PER_GAME_MINUTE: 0,
+
+  // One Cloud Function per instrument (every GCMS mode included) — see
+  // functions/main.py. "Incubation" has no entry here — it never reaches
+  // the generic instrument-URL lookup at all (see incubation-engine.js's
+  // submitTray); its own Cloud Function URL is GENERATE_INCUBATION_TRAY_URL
+  // below.
+  GENERATE_INCUBATION_TRAY_URL:
+    "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_generate_incubation_tray",
   INSTRUMENT_FUNCTION_URLS: {
     "ICP-MS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_icpms",
     "CE-LIF": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_celif",
@@ -87,7 +112,6 @@ export const MISSION_CONFIG = {
     "CRDS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_crds",
     "IC": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_ic",
     "TOC/DOC Analyzer": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_tocdoc",
-    "Incubation": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_incubation",
     "FC": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/hive_analyze_sample_fc"
   },
 

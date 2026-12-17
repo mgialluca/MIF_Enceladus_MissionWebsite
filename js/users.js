@@ -24,5 +24,11 @@ const USERS = {
     group: null,
     passcode: "roulette2026",
     displayName: "Roulette Table"
+  },
+  "INCUBATIONSADMIN": {
+    role: "incubations_admin",
+    group: null,
+    passcode: "incubations2026",
+    displayName: "Incubations Admin"
   }
 };

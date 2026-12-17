@@ -14,7 +14,7 @@
 
 import { db } from "../../firebase-init.js";
 import {
-  doc, getDoc, setDoc, onSnapshot
+  doc, getDoc, setDoc, onSnapshot, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 
 import { TETHER_CONFIG, stationTravelSeconds } from "./config.js";
@@ -43,6 +43,26 @@ async function saveTether(patch) {
   await setDoc(tetherRef(), { ...patch, lastUpdated: Date.now() }, { merge: true });
 }
 
+/** One Incubations carousel slot — matches _initial_incubation_tray() in
+ * functions/main.py. */
+function initialIncubationTray() {
+  return {
+    status: "unused",
+    vials: Array(TETHER_CONFIG.INCUBATION_VIALS_PER_TRAY).fill(null),
+    selectedParticleBins: [],
+    submittedAt: null,
+    lockEndsAt: null,
+    timerElapsed: false,
+    adminResolvedAt: null,
+    filesGenerated: false,
+    results: null
+  };
+}
+
+function initialIncubationCarousel() {
+  return { trays: Array.from({ length: TETHER_CONFIG.INCUBATION_TRAYS_PER_CAROUSEL }, initialIncubationTray) };
+}
+
 // Keep this shape in sync with reset_whitewhale() in functions/main.py.
 export function initialStations() {
   return Array.from({ length: STATION_COUNT }, (_, i) => ({
@@ -57,7 +77,10 @@ export function initialStations() {
     lastCollection: null,
     // Advanced-data-collection hardware, persistent across sessions —
     // only touched by a filtration request or an admin re-allocation.
-    cytometer: { status: "operational", totalVolumeFilteredL: 0 }
+    cytometer: { status: "operational", totalVolumeFilteredL: 0 },
+    // Also persistent across sessions (one-time-use trays, 5 max ever) —
+    // see advanced-station-engine.js's Incubations carousel functions.
+    incubationCarousel: initialIncubationCarousel()
   }));
 }
 
@@ -410,6 +433,58 @@ export async function updateStationCytometer(stationId, fields) {
     s.id === stationId ? { ...s, cytometer: { ...s.cytometer, ...fields } } : s
   );
   await saveTether({ stations });
+}
+
+/** Merges `fields` into one station's incubationCarousel.trays[trayIndex].
+ * Returns the updated tray, or null if the station/tether doc isn't found. */
+export async function updateStationIncubationTray(stationId, trayIndex, fields) {
+  const t = await getTether();
+  if (!t) return null;
+  let updatedTray = null;
+  const stations = t.stations.map((s) => {
+    if (s.id !== stationId) return s;
+    const trays = s.incubationCarousel.trays.map((tray, i) => {
+      if (i !== trayIndex) return tray;
+      updatedTray = { ...tray, ...fields };
+      return updatedTray;
+    });
+    return { ...s, incubationCarousel: { trays } };
+  });
+  await saveTether({ stations });
+  return updatedTray;
+}
+
+/**
+ * Atomically claims a "locked" tray for generation (only once both
+ * timerElapsed and adminResolvedAt are true) — advanced-station-engine.js's
+ * resolveTray() is callable from two independent triggers (the lock timer
+ * and IncubationsAdmin), and without this transaction both could pass a
+ * plain read+check before either wrote back, generating the same tray
+ * twice (the exact bug found and fixed in roulette-engine.js). Returns the
+ * claimed tray, or null if another caller already claimed it first.
+ */
+export async function claimIncubationTrayForGeneration(stationId, trayIndex) {
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(tetherRef());
+      if (!snap.exists()) return null;
+      const t = snap.data();
+      const station = t.stations.find((s) => s.id === stationId);
+      const tray = station?.incubationCarousel?.trays?.[trayIndex];
+      if (!tray || tray.status !== "locked" || !tray.timerElapsed || !tray.adminResolvedAt) return null;
+
+      const stations = t.stations.map((s) => {
+        if (s.id !== stationId) return s;
+        const trays = s.incubationCarousel.trays.map((tr, i) => (i === trayIndex ? { ...tr, status: "generating" } : tr));
+        return { ...s, incubationCarousel: { trays } };
+      });
+      tx.update(tetherRef(), { stations });
+      return tray;
+    });
+  } catch (err) {
+    console.error("Failed to claim WhiteWhale incubation tray", err);
+    return null;
+  }
 }
 
 /**
