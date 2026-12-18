@@ -958,7 +958,7 @@ def whale_generate_lcms_spectra(req: https_fn.Request) -> https_fn.Response:
     used_tracking = snapshot.to_dict() if snapshot.exists else {}
 
     spectra = lcms_spectra.generate_n_spectra(
-        workup, x_m, y_m, depth_m, n_cells, n_vesicles, n_spectra, used_tracking
+        workup, x_m, y_m, depth_m, n_cells, n_vesicles, n_spectra, size_bins, used_tracking
     )
     usage_ref.set(used_tracking, merge=True)
 

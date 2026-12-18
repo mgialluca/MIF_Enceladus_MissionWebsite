@@ -310,14 +310,23 @@ roulette-result fields below, null until RouletteWench submits):
 Persistent, WhiteWhale-wide "already given out this session" filename
 tracking for `functions/lcms_spectra.py`'s `draw_filename()` — one field per
 (workup, category) pool, e.g. `"Peptides:biotic"`, keyed exactly as
-`generate_spectrum()` builds `pool_key`. Each value is the list of signal
-filenames already handed out from that pool; once every file in a pool has
-been used at least once, that pool's list resets to empty so repeats become
-possible again (expected to happen fast for the small Lipids pools — 5-28
-files — and rarely if ever for Peptides' much larger ones, by design).
-Read once and written once per `whale_generate_lcms_spectra` call (not once
-per spectrum). Wiped by `reset_group`'s WhiteWhale branch, same as every
-other per-session counter.
+`generate_spectrum()` builds `pool_key`. Lipids' biotic category has one
+such field PER real lipid subtype instead of a single "Lipids:biotic" one —
+`"Lipids:biotic:ladderane_diethers"`, `"Lipids:biotic:bacterial_diethers"`,
+`"Lipids:biotic:archaeol_diethers"`, `"Lipids:biotic:tetraethers"` — since
+each subtype is its own signal/noise folder pair (see LIPID_BIOTIC_SUBTYPES;
+eligible subtypes for a request are whichever ones share at least one of its
+selected size bins — e.g. selecting only "1-5um" makes ladderane/bacterial/
+archaeol eligible but not tetraethers, which doesn't cover that bucket; a
+biotic roll with NO eligible subtype at all re-rolls excluding biotic
+instead). Each value is the list of signal filenames already handed out
+from that pool; once every file in a pool has been used at least once, that
+pool's list resets to empty so repeats become possible again (expected to
+happen fast for the small Lipids pools — 8-72 files per subtype/category —
+and rarely if ever for Peptides' much larger ones, by design). Read once and
+written once per `whale_generate_lcms_spectra` call (not once per spectrum).
+Wiped by `reset_group`'s WhiteWhale branch, same as every other per-session
+counter.
 
 ## Notes / known limitations
 
