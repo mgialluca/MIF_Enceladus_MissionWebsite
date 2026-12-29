@@ -15,7 +15,7 @@ Scope: only "concentration" quantities — data_type == 'csv', and units that
 are fundamentally molar (see EXCLUDED_UNITS for what's deliberately left
 out: physical properties like temperature/pressure/salinity, isotope/
 chirality ratios, and pg/ug extract, which is mass- not mole-based).
-Everything else (FTIR Spectra, FC, CTD-pH) has no in-scope rows here and
+Everything else (FC, CTD-pH) has no in-scope rows here and
 stays on the placeholder path in main.py. LCMS spectra and Incubation(s)
 also never reach this module — each has its own real generation pipeline
 instead (lcms_spectra.py / incubations.py).
@@ -55,7 +55,6 @@ CSV_INSTRUMENT_TO_WEBSITE = {
     'IC': 'IC',
     'LCMS': 'LCMS',
     'LCMS_spectra': 'LCMS spectra',
-    'FTIR_spectra': 'FTIR Spectra',
     'TC/TN_analyzer': 'TC/TN Analyzer',
     'TOC/DOC analyzer': 'TOC/DOC Analyzer',
 }

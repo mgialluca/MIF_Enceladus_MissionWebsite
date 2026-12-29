@@ -61,7 +61,7 @@ export const TETHER_CONFIG = {
   // the generic timed-analysis path at all (see their own dedicated flows).
   INSTRUMENT_ANALYSIS_MINUTES: {
     "ICP-MS": 4, "TC/TN Analyzer": 3, "LCMS": 5, "GCMS": 4,
-    "GCMS Derivatized": 4, "FTIR Spectra": 2, "TOC/DOC Analyzer": 3, "IC": 3
+    "GCMS Derivatized": 4, "TOC/DOC Analyzer": 3, "IC": 3
   },
 
   // Seven selectable items in the Size Bin window: six particle bins plus
@@ -86,7 +86,7 @@ export const TETHER_CONFIG = {
   // straight to analysis; every mode is really its own instrument on the
   // backend, with its own Cloud Function. Replaces the old placeholder list
   // (LCMSMS, XRD/XRF, EPR, GCMS, Incubations).
-  INSTRUMENTS: ["ICP-MS", "TC/TN Analyzer", "LCMS", "GCMS", "FTIR Spectra", "TOC/DOC Analyzer", "IC", "Incubations"],
+  INSTRUMENTS: ["ICP-MS", "TC/TN Analyzer", "LCMS", "GCMS", "TOC/DOC Analyzer", "IC", "Incubations"],
 
   // family button label -> its selectable modes. The mode string IS the
   // actual instrument identifier used everywhere downstream (filenames,
@@ -166,7 +166,6 @@ export const TETHER_CONFIG = {
     "LCMS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_lcms",
     "GCMS": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_gcms",
     "GCMS Derivatized": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_gcms_derivatized",
-    "FTIR Spectra": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ftir",
     "TOC/DOC Analyzer": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_tocdoc",
     "IC": "https://us-central1-enceladus-mission-simulation.cloudfunctions.net/whale_analyze_sample_ic"
   }

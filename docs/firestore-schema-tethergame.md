@@ -16,7 +16,9 @@ block: Mission, Instrument, X/Y/Z (m), Water Volume (mL), Sample Type
 string "method file" for now). See `_build_file_header()` in `functions/main.py`.
 In-situ data collection — the "Collect Sample" button, before any
 filtering — is technically the CTD-pH instrument (`instrument="CTD-pH"`),
-same as HIVE's automatic on-arrival collection.
+same as HIVE's automatic on-arrival collection. Real data since
+2026-12-28 — see `functions/ctd_ph.py` (and
+docs/firestore-schema-dronegame.md's note on it for the full picture).
 WhiteWhale's station x,y is the tether's own confirmed drop location
 (`tetherX`/`tetherY` on the tether state doc below) — every Cloud Function
 call reads it from there. It's chosen once, before anything else in this
@@ -187,7 +189,7 @@ Fields:
 - sizeBinsUsed: [ <sizeBin id>, ... ]  // each of the 7 items may only be analyzed once per sample
 - selectedSizeBins: [ <sizeBin id>, ... ]  // multi-select — combine several into one analysis
 - selectedInstrument: "ICP-MS" | "TC/TN Analyzer" | "LCMS" | "LCMS spectra" | "GCMS"
-                     | "GCMS Derivatized" | "FTIR Spectra" | "TOC/DOC Analyzer" | "IC"
+                     | "GCMS Derivatized" | "TOC/DOC Analyzer" | "IC"
                      | "Incubations" | null
   // "LCMS"/"LCMS spectra" are LCMS's 2 modes, "GCMS"/"GCMS Derivatized" are
   // GCMS's 2 modes (see TETHER_CONFIG.INSTRUMENT_MODES) — once a mode is
@@ -258,10 +260,9 @@ Phase flow:
   `facsBinTotals` as the exact particle counts — `finishAnalysis()` in
   `advanced-station-engine.js` sends the current `adv.facsBinTotals` along
   with every analysis request so the report stays self-consistent with the
-  numbers already shown on the bin buttons. FTIR Spectra has no in-scope
-  spreadsheet rows and stays on the placeholder path. LCMS spectra and
-  Incubations each have their own real generation pipeline (see below)
-  instead of either path.
+  numbers already shown on the bin buttons. LCMS spectra and Incubations
+  each have their own real generation pipeline (see below) instead of
+  either path.
 
 ## Path: groups/WhiteWhale/lcmsSpectraRequest/state
 

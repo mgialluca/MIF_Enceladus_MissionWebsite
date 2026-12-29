@@ -136,67 +136,87 @@ Z_PARCEL2_END = 44000.0      # 130 m-44 km: Parcel 2 (was 30 m-45 km)
 Z_TRANSITION_23_END = 46000.0  # 44-46 km: Parcel 2 -> Parcel 3 (2 km wide, was 1 km/45-46km); 46 km+: Parcel 3
 
 # ── Vents ─────────────────────────────────────────────────────────────────────
-# Parcel 4 is a tight envelope around each actual vent chimney, not the whole
-# ~1km field footprint (that field-level active_field_radius_m/
-# strong_influence_radius_m are a different, much larger scale, used
-# elsewhere for e.g. the field's overall thermal-detectability radius — they
-# are NOT the right numbers for "am I at a hydrothermal vent"). Within
-# VENT_CORE_RADIUS_M of the nearest vent's own 3D structure, full Parcel 4; out
-# to VENT_TRANSITION_RADIUS_M, a linear decay back toward whatever the
-# depth rule gives. Distance is true 3D distance to the vent's vertical
-# chimney segment (from the seafloor at z_base up to the chimney top at
-# z_top = z_base - vent_height_m) — NOT horizontal-only — so a point directly
-# above a vent but thousands of metres shallower than its actual structure
-# does not count as Parcel 4.
+# Parcel 4 is an envelope around the nearest actual ROCK — either a named
+# vent's own narrow chimney, OR the wide, gentle mound the whole vent field
+# sits on (added 2026-12-28 — see "Vent-field mounds" below) — whichever is
+# closer. Within VENT_CORE_RADIUS_M of that rock, full Parcel 4; out to
+# VENT_TRANSITION_RADIUS_M, a linear decay back toward whatever the depth
+# rule gives. The chimney distance is true 3D distance to the vent's
+# vertical chimney segment (from the seafloor at z_base up to the chimney
+# top at z_top = z_base - vent_height_m) — NOT horizontal-only — so a point
+# directly above a vent but thousands of metres shallower than its actual
+# structure does not count as Parcel 4, but a point off to the SIDE of a
+# tall chimney at the same height as its peak still does (see
+# _nearest_rock_distance_m). The mound distance is vertical-only (distance
+# straight down to the mound's own closed-form surface height at your x, y)
+# — a fine approximation for a feature this wide and gentle, unlike the
+# narrow/steep chimney, which needs the true segment distance instead.
 #
 # x, y: website metres (CRADLE_7Field_Nonuniform_Canonical_v5.csv's x_m/y_m
-# shifted by -5000, same convention as seafloor-model.js). z_top, z_base:
-# precomputed from that same catalogue's vent_height_m against the real
-# terrain model (assets/seafloor/seafloor_*.npy) — every vent here lands
-# between ~47.7-49.4 km, well below the 45-46 km Parcel 2/3 transition, so it
-# never interacts with that depth band. Re-derive by hand (bilinear-sample
-# the terrain at each vent's x,y, subtract vent_height_m for z_top) if either
-# the terrain or the vent catalogue changes.
+# shifted by -5000, same convention as seafloor-model.js).
+#
+# z_top, z_base (corrected 2026-12-28 — see below): z_base is the depth of
+# the surrounding MOUND surface at this vent's own (x, y) — i.e. where the
+# chimney's base merges into the field's mound, with NO chimney spike added
+# — and z_top = z_base - vent_height_m is the true chimney peak. Computed as
+#   mound_elev(x, y) = relative_source_strength * MOUND_HEIGHT_M(280)
+#                       * exp(-((x-field_center_x)**2+(y-field_center_y)**2)
+#                              / (2 * MOUND_SIGMA_M(600)**2))
+#   z_base = 50000 - mound_elev;  z_top = z_base - vent_height_m
+# (relative_source_strength, field_center_x/y, vent_height_m all come from
+# CRADLE_7Field_Nonuniform_Canonical_v5.csv). Every vent lands between
+# ~48.8-49.4 km (z_top) and ~49.7-49.8 km (z_base), well below the 45-46 km
+# Parcel 2/3 transition, so this never interacts with that depth band.
+#
+# The PREVIOUS values here (removed) had computed z_base as the vent's true
+# combined peak depth (mound + chimney together — close to today's z_top),
+# then subtracted vent_height_m a SECOND time to get z_top — landing ~800 m
+# (the chimney's own height) too shallow, floating in open water above the
+# real peak. That bug meant this site's "Parcel 4" column was centered on a
+# fictional point, not the vent's actual structure. Re-derive by hand with
+# the formula above if the vent catalogue or MOUND_HEIGHT_M/MOUND_SIGMA_M
+# change (see the collaborator repo's seafloor/seafloor.py and ocean/
+# ocean_config.py — not vendored here, just the source of these constants).
 VENT_CORE_RADIUS_M = 10.0
 VENT_TRANSITION_RADIUS_M = 100.0
 
 VENTS = [
-    {'field_id': 1, 'vent_id': 1, 'x': -4112.5, 'y': -3055.8, 'z_top': 48189.0, 'z_base': 48987.9},
-    {'field_id': 1, 'vent_id': 2, 'x': -3245.5, 'y': -3209.0, 'z_top': 48194.2, 'z_base': 48992.3},
-    {'field_id': 1, 'vent_id': 3, 'x': -3957.7, 'y': -3591.7, 'z_top': 48007.2, 'z_base': 48854.8},
-    {'field_id': 1, 'vent_id': 4, 'x': -3913.1, 'y': -3490.2, 'z_top': 48161.8, 'z_base': 48914.3},
-    {'field_id': 1, 'vent_id': 5, 'x': -3412.1, 'y': -3269.9, 'z_top': 48286.4, 'z_base': 49009.9},
-    {'field_id': 1, 'vent_id': 6, 'x': -3524.8, 'y': -3175.2, 'z_top': 47763.6, 'z_base': 48743.8},
-    {'field_id': 1, 'vent_id': 7, 'x': -3765.7, 'y': -3449.5, 'z_top': 48077.6, 'z_base': 48891.8},
-    {'field_id': 2, 'vent_id': 1, 'x': -130.9,  'y': -3524.3, 'z_top': 48652.2, 'z_base': 49243.5},
-    {'field_id': 2, 'vent_id': 2, 'x': -333.0,  'y': -3611.7, 'z_top': 48575.8, 'z_base': 49186.6},
-    {'field_id': 2, 'vent_id': 3, 'x': -279.0,  'y': -3764.1, 'z_top': 48189.5, 'z_base': 48993.2},
-    {'field_id': 2, 'vent_id': 4, 'x': -690.6,  'y': -3440.7, 'z_top': 48741.9, 'z_base': 49282.5},
-    {'field_id': 2, 'vent_id': 5, 'x': -756.8,  'y': -4011.1, 'z_top': 48493.8, 'z_base': 49160.4},
-    {'field_id': 3, 'vent_id': 1, 'x': 2675.5,  'y': -3006.5, 'z_top': 48174.4, 'z_base': 48973.3},
-    {'field_id': 3, 'vent_id': 2, 'x': 3123.1,  'y': -2827.6, 'z_top': 47752.7, 'z_base': 48724.2},
-    {'field_id': 3, 'vent_id': 3, 'x': 2921.7,  'y': -3418.3, 'z_top': 47808.4, 'z_base': 48641.0},
-    {'field_id': 3, 'vent_id': 4, 'x': 3026.2,  'y': -2863.9, 'z_top': 48386.2, 'z_base': 49017.4},
-    {'field_id': 3, 'vent_id': 5, 'x': 2796.5,  'y': -3353.7, 'z_top': 48287.9, 'z_base': 49046.7},
-    {'field_id': 3, 'vent_id': 6, 'x': 2898.9,  'y': -2440.5, 'z_top': 47873.8, 'z_base': 48841.2},
-    {'field_id': 3, 'vent_id': 7, 'x': 2922.5,  'y': -3485.3, 'z_top': 47712.8, 'z_base': 48621.5},
-    {'field_id': 4, 'vent_id': 1, 'x': -2668.9, 'y': 6.3,     'z_top': 48878.7, 'z_base': 49369.5},
-    {'field_id': 4, 'vent_id': 2, 'x': -2839.1, 'y': 289.3,   'z_top': 48878.8, 'z_base': 49364.4},
-    {'field_id': 4, 'vent_id': 3, 'x': -3239.8, 'y': 66.2,    'z_top': 48677.5, 'z_base': 49271.8},
-    {'field_id': 5, 'vent_id': 1, 'x': 166.9,   'y': -448.6,  'z_top': 48660.1, 'z_base': 49253.6},
-    {'field_id': 5, 'vent_id': 2, 'x': 858.2,   'y': -286.7,  'z_top': 48468.7, 'z_base': 49144.3},
-    {'field_id': 5, 'vent_id': 3, 'x': 276.7,   'y': -613.6,  'z_top': 48418.4, 'z_base': 48944.1},
-    {'field_id': 5, 'vent_id': 4, 'x': 311.8,   'y': -597.1,  'z_top': 48415.4, 'z_base': 48938.6},
-    {'field_id': 5, 'vent_id': 5, 'x': 652.5,   'y': -268.3,  'z_top': 48699.8, 'z_base': 49247.7},
-    {'field_id': 6, 'vent_id': 1, 'x': 3094.6,  'y': 1676.6,  'z_top': 48884.7, 'z_base': 49372.4},
-    {'field_id': 6, 'vent_id': 2, 'x': 3328.7,  'y': 1923.3,  'z_top': 48845.2, 'z_base': 49342.8},
-    {'field_id': 6, 'vent_id': 3, 'x': 3497.6,  'y': 1640.1,  'z_top': 48978.9, 'z_base': 49416.0},
-    {'field_id': 7, 'vent_id': 1, 'x': -892.4,  'y': 3141.7,  'z_top': 47923.1, 'z_base': 48867.0},
-    {'field_id': 7, 'vent_id': 2, 'x': -914.6,  'y': 3782.4,  'z_top': 48331.4, 'z_base': 49057.1},
-    {'field_id': 7, 'vent_id': 3, 'x': -988.1,  'y': 3437.1,  'z_top': 47917.3, 'z_base': 48843.8},
-    {'field_id': 7, 'vent_id': 4, 'x': -483.1,  'y': 3528.0,  'z_top': 48087.8, 'z_base': 48938.6},
-    {'field_id': 7, 'vent_id': 5, 'x': -291.3,  'y': 3387.2,  'z_top': 48315.9, 'z_base': 49077.0},
-    {'field_id': 7, 'vent_id': 6, 'x': -847.0,  'y': 3480.2,  'z_top': 48024.3, 'z_base': 48890.4},
+    {'field_id': 1, 'vent_id': 1, 'x': -4112.5, 'y': -3055.8, 'z_top': 48994.2, 'z_base': 49793.1},
+    {'field_id': 1, 'vent_id': 2, 'x': -3245.5, 'y': -3209.0, 'z_top': 49010.6, 'z_base': 49808.7},
+    {'field_id': 1, 'vent_id': 3, 'x': -3957.7, 'y': -3591.7, 'z_top': 48909.2, 'z_base': 49756.8},
+    {'field_id': 1, 'vent_id': 4, 'x': -3913.1, 'y': -3490.2, 'z_top': 48984.9, 'z_base': 49737.4},
+    {'field_id': 1, 'vent_id': 5, 'x': -3412.1, 'y': -3269.9, 'z_top': 49039.7, 'z_base': 49763.2},
+    {'field_id': 1, 'vent_id': 6, 'x': -3524.8, 'y': -3175.2, 'z_top': 48769.7, 'z_base': 49749.9},
+    {'field_id': 1, 'vent_id': 7, 'x': -3765.7, 'y': -3449.5, 'z_top': 48909.7, 'z_base': 49723.9},
+    {'field_id': 2, 'vent_id': 1, 'x': -130.9,  'y': -3524.3, 'z_top': 49223.0, 'z_base': 49814.3},
+    {'field_id': 2, 'vent_id': 2, 'x': -333.0,  'y': -3611.7, 'z_top': 49169.8, 'z_base': 49780.6},
+    {'field_id': 2, 'vent_id': 3, 'x': -279.0,  'y': -3764.1, 'z_top': 48975.9, 'z_base': 49779.6},
+    {'field_id': 2, 'vent_id': 4, 'x': -690.6,  'y': -3440.7, 'z_top': 49273.9, 'z_base': 49814.5},
+    {'field_id': 2, 'vent_id': 5, 'x': -756.8,  'y': -4011.1, 'z_top': 49150.1, 'z_base': 49816.7},
+    {'field_id': 3, 'vent_id': 1, 'x': 2675.5,  'y': -3006.5, 'z_top': 48951.6, 'z_base': 49750.5},
+    {'field_id': 3, 'vent_id': 2, 'x': 3123.1,  'y': -2827.6, 'z_top': 48782.8, 'z_base': 49754.3},
+    {'field_id': 3, 'vent_id': 3, 'x': 2921.7,  'y': -3418.3, 'z_top': 48969.3, 'z_base': 49801.9},
+    {'field_id': 3, 'vent_id': 4, 'x': 3026.2,  'y': -2863.9, 'z_top': 49108.6, 'z_base': 49739.8},
+    {'field_id': 3, 'vent_id': 5, 'x': 2796.5,  'y': -3353.7, 'z_top': 49030.0, 'z_base': 49788.8},
+    {'field_id': 3, 'vent_id': 6, 'x': 2898.9,  'y': -2440.5, 'z_top': 48845.2, 'z_base': 49812.6},
+    {'field_id': 3, 'vent_id': 7, 'x': 2922.5,  'y': -3485.3, 'z_top': 48910.9, 'z_base': 49819.6},
+    {'field_id': 4, 'vent_id': 1, 'x': -2668.9, 'y': 6.3,     'z_top': 49358.0, 'z_base': 49848.8},
+    {'field_id': 4, 'vent_id': 2, 'x': -2839.1, 'y': 289.3,   'z_top': 49348.3, 'z_base': 49833.9},
+    {'field_id': 4, 'vent_id': 3, 'x': -3239.8, 'y': 66.2,    'z_top': 49252.7, 'z_base': 49847.0},
+    {'field_id': 5, 'vent_id': 1, 'x': 166.9,   'y': -448.6,  'z_top': 49237.9, 'z_base': 49831.4},
+    {'field_id': 5, 'vent_id': 2, 'x': 858.2,   'y': -286.7,  'z_top': 49133.4, 'z_base': 49809.0},
+    {'field_id': 5, 'vent_id': 3, 'x': 276.7,   'y': -613.6,  'z_top': 49310.4, 'z_base': 49836.1},
+    {'field_id': 5, 'vent_id': 4, 'x': 311.8,   'y': -597.1,  'z_top': 49306.1, 'z_base': 49829.3},
+    {'field_id': 5, 'vent_id': 5, 'x': 652.5,   'y': -268.3,  'z_top': 49237.0, 'z_base': 49784.9},
+    {'field_id': 6, 'vent_id': 1, 'x': 3094.6,  'y': 1676.6,  'z_top': 49360.3, 'z_base': 49848.0},
+    {'field_id': 6, 'vent_id': 2, 'x': 3328.7,  'y': 1923.3,  'z_top': 49346.8, 'z_base': 49844.4},
+    {'field_id': 6, 'vent_id': 3, 'x': 3497.6,  'y': 1640.1,  'z_top': 49411.6, 'z_base': 49848.7},
+    {'field_id': 7, 'vent_id': 1, 'x': -892.4,  'y': 3141.7,  'z_top': 48857.4, 'z_base': 49801.3},
+    {'field_id': 7, 'vent_id': 2, 'x': -914.6,  'y': 3782.4,  'z_top': 49044.1, 'z_base': 49769.8},
+    {'field_id': 7, 'vent_id': 3, 'x': -988.1,  'y': 3437.1,  'z_top': 48839.6, 'z_base': 49766.1},
+    {'field_id': 7, 'vent_id': 4, 'x': -483.1,  'y': 3528.0,  'z_top': 48916.0, 'z_base': 49766.8},
+    {'field_id': 7, 'vent_id': 5, 'x': -291.3,  'y': 3387.2,  'z_top': 49053.5, 'z_base': 49814.6},
+    {'field_id': 7, 'vent_id': 6, 'x': -847.0,  'y': 3480.2,  'z_top': 48881.4, 'z_base': 49747.5},
 ]
 
 
@@ -216,6 +236,65 @@ def _nearest_vent_distance_m(x, y, z):
         if dist < best:
             best = dist
     return best
+
+
+# ── Vent-field mounds ──────────────────────────────────────────────────────
+# Each vent field sits on a wide (~600 m), gentle Gaussian mound of its own —
+# not just the narrow named chimneys above — ported 2026-12-28 as a plain
+# closed-form formula (matching the shape/scale the collaborator repo's
+# terrain model uses — seafloor/seafloor.py's MOUND_HEIGHT_M/MOUND_SIGMA_M —
+# but evaluated directly here rather than vendoring that package's
+# scipy/KDTree-based terrain mesh, which exists mainly to answer this exact
+# question cheaply for ONE point at a time anyway). Deliberately excluded:
+# the small (+/-50 m) background terrain roughness away from any field (an
+# order of magnitude smaller than the mound itself, and would need the full
+# terrain mesh to approximate at all) and the chimney's own narrow spike
+# (already covered far more precisely by _nearest_vent_distance_m's true
+# segment distance — see _nearest_rock_distance_m below for why the two are
+# combined rather than one replacing the other).
+#
+# center_x, center_y: CRADLE_7Field_Nonuniform_Field_Summary_v5.csv's
+# center_x_m/center_y_m shifted by -5000, same convention as VENTS.
+# strength: that same CSV's relative_source_strength (scales the mound's
+# peak height; 1.0 = tallest field).
+MOUND_HEIGHT_M = 280.0   # peak extra elevation (m) for a strength-1.0 field
+MOUND_SIGMA_M = 600.0    # Gaussian half-width (m) of the mound shape
+OCEAN_BASE_DEPTH_M = 50000.0  # matches MISSION_CONFIG.TRUE_OCEAN_DEPTH_KM (50 km)
+
+FIELDS = [
+    {'field_id': 1, 'center_x': -3750.0, 'center_y': -3350.0, 'strength': 1.0},
+    {'field_id': 2, 'center_x': -450.0,  'center_y': -3750.0, 'strength': 0.82},
+    {'field_id': 3, 'center_x': 2900.0,  'center_y': -2950.0, 'strength': 0.96},
+    {'field_id': 4, 'center_x': -2950.0, 'center_y': 150.0,   'strength': 0.62},
+    {'field_id': 5, 'center_x': 550.0,   'center_y': -250.0,  'strength': 0.78},
+    {'field_id': 6, 'center_x': 3300.0,  'center_y': 1750.0,  'strength': 0.58},
+    {'field_id': 7, 'center_x': -750.0,  'center_y': 3550.0,  'strength': 0.92},
+]
+
+
+def _mound_floor_depth_m(x, y):
+    """Closed-form seafloor depth (m) from the sum of every field's Gaussian
+    mound at horizontal position (x, y) — no chimney spikes, no background
+    roughness (see module note above)."""
+    elevation = 0.0
+    for f in FIELDS:
+        r2 = (x - f['center_x'])**2 + (y - f['center_y'])**2
+        elevation += f['strength'] * MOUND_HEIGHT_M * np.exp(-r2 / (2 * MOUND_SIGMA_M**2))
+    return OCEAN_BASE_DEPTH_M - elevation
+
+
+def _nearest_rock_distance_m(x, y, z):
+    """True distance to the nearest actual rock, considering BOTH the named
+    chimneys and the wide field mounds, whichever is closer. The chimney
+    term is exact 3D distance to its vertical segment (handles a point
+    beside a tall, steep chimney correctly, not just below it). The mound
+    term is vertical-only distance down to the mound's own surface height
+    at (x, y) — a fine approximation for a feature this wide/gentle, where
+    (unlike the chimney) the nearest true surface point is never far from
+    "straight down" in practice."""
+    chimney_dist = _nearest_vent_distance_m(x, y, z)
+    mound_dist = max(0.0, _mound_floor_depth_m(x, y) - z)
+    return min(chimney_dist, mound_dist)
 
 # File stays bounded regardless of how much water was actually sampled — large
 # volumes are downsampled to a representative subset, not generated in full.
@@ -317,16 +396,18 @@ def get_parcel_params(x, y, z):
       44-46 km     linear transition, Parcel 2 -> Parcel 3
       46 km+       Parcel 3 (Hydrothermal Periphery)
 
-    Vent override — checked at every depth (not just 44 km+), using true 3D
-    distance to the nearest vent's own chimney structure (see VENTS /
-    _nearest_vent_distance_m), not horizontal distance to a field center.
-    Within VENT_CORE_RADIUS_M of a vent, full Parcel 4 (Hydrothermal Hotspot).
-    Out to VENT_TRANSITION_RADIUS_M, a linear transition from Parcel 4
-    back to the background above — so right at the edge of that band, the
-    blend lands on that depth's own background mix, not a hardcoded Parcel 3.
-    Every real vent sits well below 46 km, so in practice this only ever
-    fires near the seafloor; it's depth-independent on principle so a point
-    thousands of metres above a vent is never mistaken for Parcel 4.
+    Vent override — checked at every depth (not just 44 km+), using true
+    distance to the nearest actual rock, considering BOTH the vent's own
+    chimney structure and the wide field mound it sits on (see VENTS /
+    FIELDS / _nearest_rock_distance_m), not horizontal distance to a field
+    center. Within VENT_CORE_RADIUS_M of that rock, full Parcel 4
+    (Hydrothermal Hotspot). Out to VENT_TRANSITION_RADIUS_M, a linear
+    transition from Parcel 4 back to the background above — so right at the
+    edge of that band, the blend lands on that depth's own background mix,
+    not a hardcoded Parcel 3. Every real vent/mound sits well below 46 km,
+    so in practice this only ever fires near the seafloor; it's
+    depth-independent on principle so a point thousands of metres above a
+    vent is never mistaken for Parcel 4.
     """
     if z < 0:
         raise ValueError(f"z must be a non-negative depth in m, got {z}")
@@ -349,7 +430,7 @@ def get_parcel_params(x, y, z):
     else:
         background = PARCELS[3]
 
-    dist = _nearest_vent_distance_m(x, y, z)
+    dist = _nearest_rock_distance_m(x, y, z)
     if dist <= VENT_CORE_RADIUS_M:
         return PARCELS[4]
     if dist <= VENT_TRANSITION_RADIUS_M:
@@ -390,7 +471,7 @@ def parcel_blend_weights(x, y, z):
     else:
         depth_weights = {3: 1.0}
 
-    dist = _nearest_vent_distance_m(x, y, z)
+    dist = _nearest_rock_distance_m(x, y, z)
     if dist <= VENT_CORE_RADIUS_M:
         return {4: 1.0}
     if dist <= VENT_TRANSITION_RADIUS_M:

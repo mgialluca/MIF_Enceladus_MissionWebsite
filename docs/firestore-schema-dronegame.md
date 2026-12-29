@@ -86,7 +86,14 @@ The in-situ data file this produces (`hive_collect_basic_data_sample`,
 triggered automatically on arrival) is technically the CTD-pH instrument —
 `_build_file_header(mission=group, instrument="CTD-pH", ...)` — same as
 WhiteWhale's "Collect Sample" button before any filtering
-(`whale_collect_basic_data_sample`, instrument="CTD-pH" there too).
+(`whale_collect_basic_data_sample`, instrument="CTD-pH" there too). Real
+data since 2026-12-28 — see `functions/ctd_ph.py`'s `ctd_point()` (ported
+from the collaborator ocean-model repo's `OceanModel.core()`/`.ctd()`, but
+as plain constants/a single function, no live workbook or terrain-mesh
+dependency): pressure, temperature, salinity, and pH from the same
+parcel/vent/mound blend every other instrument uses
+(`sort_particles_flow_cytometer.parcel_blend_weights()`), no parcel/zone
+identity revealed in the output.
 
 ## Path: groups/HIVE/baseStation/state
 HIVE-only. Single shared doc — one physical base station for the whole group;

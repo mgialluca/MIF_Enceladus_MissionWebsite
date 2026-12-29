@@ -35,6 +35,7 @@ import sort_particles_flow_cytometer as flowcyt
 import instrument_concentrations
 import lcms_spectra
 import incubations
+import ctd_ph
 
 initialize_app()
 
@@ -74,13 +75,15 @@ def _concentration_rows_to_csv(rows):
     return buffer.getvalue()
 
 
-def generate_placeholder_csv(x, y, z):
-    """Placeholder data generator. Replace later with the real science model.
-    For now: returns a CSV containing just the box's coordinates."""
+def generate_ctd_csv(x, y, z):
+    """Real CTD-pH reading for this box — see ctd_ph.ctd_point(). Replaces
+    the old generate_placeholder_csv, which just echoed x/y/z back."""
+    reading = ctd_ph.ctd_point(x, y, z)
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["x", "y", "z"])
-    writer.writerow([x, y, z])
+    writer.writerow(["x", "y", "z", "Pressure_bar", "Temperature_C", "Salinity_psu", "pH"])
+    writer.writerow([x, y, z, reading["pressureBar"], reading["temperatureC"],
+                      reading["salinityPsu"], reading["pH"]])
     return buffer.getvalue()
 
 
@@ -162,7 +165,7 @@ def hive_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
         mission=group, instrument="CTD-pH",
         x=x, y=y, z=z, volume_ml="N/A", sample_type="bulk"
     )
-    csv_content = header + generate_placeholder_csv(x, y, z)
+    csv_content = header + generate_ctd_csv(x, y, z)
     file_id = upload_to_drive(GROUP_DRIVE_FOLDERS[group], filename, csv_content)
 
     return https_fn.Response(
@@ -524,15 +527,20 @@ def hive_generate_incubation_tray(req: https_fn.Request) -> https_fn.Response:
 # Firestore counter.
 # ======================================================================
 
-def generate_placeholder_station_file(station_label, sample_number, depth_m):
-    """Placeholder data generator for WhiteWhale tether stations.
-    Replace later with the real science model. Isolated here so swapping the
-    file body doesn't touch the request handler."""
+def generate_ctd_station_file(station_label, sample_number, depth_m, x_m, y_m):
+    """Real CTD-pH reading for this station sample — see
+    ctd_ph.ctd_point(). Replaces the old generate_placeholder_station_file,
+    which only echoed station/depth metadata back."""
+    reading = ctd_ph.ctd_point(x_m, y_m, depth_m)
     lines = [
         f"Station: {station_label}",
         f"Sample number: {sample_number}",
         f"Assigned depth (m): {depth_m}",
         f"Collected (UTC): {datetime.now(timezone.utc).isoformat()}",
+        f"Pressure (bar): {reading['pressureBar']}",
+        f"Temperature (C): {reading['temperatureC']}",
+        f"Salinity (psu): {reading['salinityPsu']}",
+        f"pH: {reading['pH']}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -593,7 +601,7 @@ def whale_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
         mission="White Whale", instrument="CTD-pH",
         x=x_m, y=y_m, z=depth_m, volume_ml="N/A", sample_type="bulk"
     )
-    content = header + generate_placeholder_station_file(station_label, sample_number, depth_m)
+    content = header + generate_ctd_station_file(station_label, sample_number, depth_m, x_m, y_m)
     file_id = upload_to_drive(
         GROUP_DRIVE_FOLDERS[group], filename, content, mimetype="text/plain"
     )
@@ -615,7 +623,7 @@ def whale_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
 # Function per instrument: ICP-MS, TC/TN Analyzer, LCMS (+ its "LCMS spectra"
 # mode), GCMS (+ its "GCMS Derivatized" mode — a mode IS its own instrument
 # on the backend, see js/games/whitewhale-tether/config.js's
-# INSTRUMENT_MODES), FTIR Spectra, TOC/DOC Analyzer, IC, and Incubations.
+# INSTRUMENT_MODES), TOC/DOC Analyzer, IC, and Incubations.
 # Every filtration run goes through two stages: the first 1 mL through the
 # Flow Cytometer (full per-event spreadsheet, the real science model in
 # sort_particles_flow_cytometer.py), then the rest through FACS (bin totals
@@ -627,8 +635,7 @@ def whale_collect_basic_data_sample(req: https_fn.Request) -> https_fn.Response:
 # says so — "Dissolved Water Fraction" uses the bulk-water formula (and
 # floods out any other bucket selected alongside it); specific size buckets
 # use the particle formula against the REAL FACS-sorted counts
-# (facsBinTotals in the request body). FTIR Spectra has no in-scope rows and
-# stays on the old placeholder path; LCMS spectra and Incubations never
+# (facsBinTotals in the request body). LCMS spectra and Incubations never
 # reach this handler at all — see whale_generate_lcms_spectra and
 # whale_generate_incubation_tray below.
 #
@@ -775,8 +782,11 @@ def whale_facs_sample(req: https_fn.Request) -> https_fn.Response:
 
 def _generate_whale_analysis_file(instrument, station_id, filtration_number, size_bins, volume_l, depth_m):
     """Placeholder data generator for whichever instruments
-    instrument_has_concentration_data() says have no real reporting yet
-    (FTIR Spectra) — just echoes the received inputs."""
+    instrument_has_concentration_data() says have no real reporting yet —
+    currently none of WhiteWhale's instruments (every one has real
+    concentration data now that FTIR Spectra is gone), kept as a fallback
+    for any future instrument added without spreadsheet rows yet. Just
+    echoes the received inputs."""
     lines = [
         f"Instrument: {instrument}",
         f"Station: {station_id}",
@@ -1003,11 +1013,6 @@ def whale_analyze_sample_gcms(req: https_fn.Request) -> https_fn.Response:
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
 def whale_analyze_sample_gcms_derivatized(req: https_fn.Request) -> https_fn.Response:
     return _handle_whale_analysis_request(req, "GCMS Derivatized")
-
-
-@https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
-def whale_analyze_sample_ftir(req: https_fn.Request) -> https_fn.Response:
-    return _handle_whale_analysis_request(req, "FTIR Spectra")
 
 
 @https_fn.on_request(cors=options.CorsOptions(cors_origins="*", cors_methods=["POST"]))
