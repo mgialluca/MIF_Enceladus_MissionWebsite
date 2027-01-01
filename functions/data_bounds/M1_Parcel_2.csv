@@ -3,10 +3,10 @@
 parameter,units,instrument,Dissolved quantity,0.02–0.5 µm,0.5–1 µm,1–5 µm,5–10 µm,10–20 µm,20–40 µm,Total in particulate phase,Total bulk concentration of whole parcel of water,data_type,injection_volume,injection_volume_units,LOD,LOD_units,Percent_error,Interpolation
 P ,mM,ICP-MS ,5,788.168008,417.1434343,152.020202,417.1434343,,,5.25429E-08,5.000000053,csv,0.00001,L,3.23E-08,mol/L,pct_error_formula,interpolation_formula
 S,mM,ICP-MS ,2.088679245,0.1,0.1,0.1,0.1,,,0.6,2.688679245,csv,0.00001,L,3.12E-08,mol/L,pct_error_formula,interpolation_formula
-K,mM,ICP-MS ,7.549080617,0.1,0.1,0.1,0.1,,,0.6,8.149080617,csv,0.00001,L,2.56E-08,mol/L,pct_error_formula,interpolation_formula
+K,mM,ICP-MS ,7.184099433,0.1,0.1,0.1,0.1,,,0.6,7.784099433,csv,0.00001,L,2.56E-08,mol/L,pct_error_formula,interpolation_formula
 Ca,mM,ICP-MS ,0.01,0.1,0.1,0.1,0.1,,,0.6,0.61,csv,0.00001,L,2.50E-08,mol/L,pct_error_formula,interpolation_formula
-Mg,mM,ICP-MS ,0.725873136,0.1,0.1,0.1,0.1,,,0.6,1.325873136,csv,0.00001,L,4.11E-08,mol/L,pct_error_formula,interpolation_formula
-Na,mM,ICP-MS ,329.9456341,0.1,0.1,0.1,0.1,,,0.6,330.5456341,csv,0.00001,L,4.35E-08,mol/L,pct_error_formula,interpolation_formula
+Mg,mM,ICP-MS ,0.690778792,0.1,0.1,0.1,0.1,,,0.6,1.290778792,csv,0.00001,L,4.11E-08,mol/L,pct_error_formula,interpolation_formula
+Na,mM,ICP-MS ,313.9934997,0.1,0.1,0.1,0.1,,,0.6,314.5934997,csv,0.00001,L,4.35E-08,mol/L,pct_error_formula,interpolation_formula
 Fe,uM,ICP-MS ,6,21488.71076,11373.05056,4144.697726,11373.05056,,,1.43254E-06,6.000001433,csv,0.00001,L,1.79E-08,mol/L,pct_error_formula,interpolation_formula
 Mn,nM,ICP-MS ,79.89622642,43686.95811,23121.62833,8426.24939,23121.62833,,,2.91237E-06,79.89622933,csv,0.00001,L,1.82E-08,mol/L,pct_error_formula,interpolation_formula
 Ni,nM,ICP-MS ,181.8113208,40891.99912,21642.37672,7887.163529,21642.37672,,,2.72605E-06,181.8113235,csv,0.00001,L,1.70E-08,mol/L,pct_error_formula,interpolation_formula
@@ -115,22 +115,22 @@ TOC (total organic carbon),uM C,TOC/DOC analyzer,521.8901112,,,,,,,0,521.8901112
 DOC (dissolved organic C),uM C,TOC/DOC analyzer,521.8885199,,,,,,,0,521.8885199,csv,0.00001,L,5.00E-05,mol C/L,pct_error_formula,interpolation_formula
 POC (particulate organic C),uM C,TOC/DOC analyzer,0.0015913,,,,,,,0,0.0015913,csv,0.00001,L,5.00E-05,mol C/L,pct_error_formula,interpolation_formula
 DIC / ΣCO2,mM,TOC/DOC analyzer,50,,,,,,,0,50,csv,0.00001,L,1.00E-06,mol/L,pct_error_formula,interpolation_formula
-H2 (dissolved),uM,GC-BID  ,10700,,,,,,,0,10700,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
-CH4 (dissolved),uM,GC-BID  ,1500,,,,,,,0,1500,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
-N2 (dissolved),mM,GC-BID  ,2.4,,,,,,,0,2.4,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
-CO,M,GC-BID  ,9.10E-05,,,,,,,0,0.000091,,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
+H2 (dissolved),uM,GC-BID  ,10400,,,,,,,0,10400,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
+CH4 (dissolved),uM,GC-BID  ,1300,,,,,,,0,1300,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
+N2 (dissolved),mM,GC-BID  ,0.1,,,,,,,0,0.1,csv,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
+CO,M,GC-BID  ,1.00E-09,,,,,,,0,0.000000001,,0.00001,L,4.50E-09,mol/L (gas),pct_error_formula,interpolation_formula
 C2-C4 hydrocarbons,nM,GCMS,,,,,,,,0,0,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
-C2H6,nM,GCMS,1350,,,,,,,0,1350,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C2H4,nM,GCMS,10.5,,,,,,,0,10.5,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C3H8,nM,GCMS,116.5,,,,,,,0,116.5,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C4H10,nM,GCMS,25,,,,,,,0,25,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C2H6,nM,GCMS,130,,,,,,,0,130,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C2H4,nM,GCMS,0,,,,,,,0,0,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C3H8,nM,GCMS,0,,,,,,,0,0,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C4H10,nM,GCMS,0,,,,,,,0,0,csv,0.00001,L,,,pct_error_formula,interpolation_formula
 d13C-CH4 (dissolved),permil,CRDS,-11.5,,,,,,,0,,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
 dD-CH4 (dissolved),permil,CRDS,-133,,,,,,,0,,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
 d13C-CO2 (dissolved),permil,CRDS,-7.5,,,,,,,0,,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
-NH4+ (ammonium),mM,IC,3,,,,,,,0,,csv,0.00001,L,5.54E-08,mol/L,pct_error_formula,interpolation_formula
-NO2- (nitrite),uM,IC,0.01,,,,,,,0,,csv,0.00001,L,2.17E-08,mol/L,pct_error_formula,interpolation_formula
-NO3- (nitrate),uM,IC,0.1,,,,,,,0,,csv,0.00001,L,1.61E-08,mol/L,pct_error_formula,interpolation_formula
-Cl- (chloride),mM,IC,273.6370094,,,,,,,0,,csv,0.00001,L,2.82E-08,mol/L,pct_error_formula,interpolation_formula
+NH4+ (ammonium),mM,IC,21,,,,,,,0,,csv,0.00001,L,5.54E-08,mol/L,pct_error_formula,interpolation_formula
+NO2- (nitrite),uM,IC,0.0008,,,,,,,0,,csv,0.00001,L,2.17E-08,mol/L,pct_error_formula,interpolation_formula
+NO3- (nitrate),uM,IC,0.08,,,,,,,0,,csv,0.00001,L,1.61E-08,mol/L,pct_error_formula,interpolation_formula
+Cl- (chloride),mM,IC,275.2497051,,,,,,,0,,csv,0.00001,L,2.82E-08,mol/L,pct_error_formula,interpolation_formula
 ΣPO4 (orthophosphate) = H2PO4- + HPO4^2- + PO4^3-,mM,IC,5,,,,,,,0,,csv,0.00001,L,1.05E-08,mol/L,pct_error_formula,interpolation_formula
 alanine (Ala),D/L ratio,GCMS_AAChirality,,,,,,,,,1.000,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
 valine (Val),D/L ratio,GCMS_AAChirality,,,,,,,,,1.000,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula

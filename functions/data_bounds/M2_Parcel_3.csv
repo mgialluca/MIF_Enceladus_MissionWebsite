@@ -3,10 +3,10 @@
 parameter,units,instrument,Dissolved quantity,0.02–0.5 µm,0.5–1 µm,1–5 µm,5–10 µm,10–20 µm,20–40 µm,Total in particulate phase,Total bulk concentration of whole parcel of water,data_type,injection_volume,injection_volume_units,LOD,LOD_units,Percent_error,Interpolation
 P ,mM,ICP-MS ,3.83125,617.6853125,413.9579884,152.020202,417.1434343,,,8.46309E-06,3.831258463,csv,0.00001,L,3.23E-08,mol/L,pct_error_formula,interpolation_formula
 S,mM,ICP-MS ,2.489009434,0.075,0.075000001,0.075,0.075,,,0.450000002,2.939009436,csv,0.00001,L,3.12E-08,mol/L,pct_error_formula,interpolation_formula
-K,mM,ICP-MS ,7.683240568,0.075000001,0.075000003,0.075000001,0.075,,,0.450000005,8.133240573,csv,0.00001,L,2.56E-08,mol/L,pct_error_formula,interpolation_formula
+K,mM,ICP-MS ,7.40950468,0.075000001,0.075000003,0.075000001,0.075,,,0.450000005,7.859504684,csv,0.00001,L,2.56E-08,mol/L,pct_error_formula,interpolation_formula
 Ca,mM,ICP-MS ,0.00825,0.075,0.075,0.075,0.075,,,0.45,0.45825,csv,0.00001,L,2.50E-08,mol/L,pct_error_formula,interpolation_formula
-Mg,mM,ICP-MS ,0.738773132,0.075,0.075000001,0.075,0.075,,,0.450000001,1.188773133,csv,0.00001,L,4.11E-08,mol/L,pct_error_formula,interpolation_formula
-Na,mM,ICP-MS ,335.809327,0.1,0.1,0.1,0.1,,,0.6,336.409327,csv,0.00001,L,4.35E-08,mol/L,pct_error_formula,interpolation_formula
+Mg,mM,ICP-MS ,0.712452373,0.075,0.075000001,0.075,0.075,,,0.450000001,1.162452375,csv,0.00001,L,4.11E-08,mol/L,pct_error_formula,interpolation_formula
+Na,mM,ICP-MS ,323.8452262,0.1,0.1,0.1,0.1,,,0.6,324.4452262,csv,0.00001,L,4.35E-08,mol/L,pct_error_formula,interpolation_formula
 Fe,uM,ICP-MS ,7.15,975105.7109,15289.9644,4144.697726,11373.05056,,,0.000308115,7.150308115,csv,0.00001,L,1.79E-08,mol/L,pct_error_formula,interpolation_formula
 Mn,nM,ICP-MS ,95.20966981,931995170.9,4411335.241,8426.24939,23121.62833,,,0.076251232,95.28592104,csv,0.00001,L,1.82E-08,mol/L,pct_error_formula,interpolation_formula
 Ni,nM,ICP-MS ,216.6584906,921288283.8,4039584.901,7887.163529,21642.37672,,,0.075008342,216.7334989,csv,0.00001,L,1.70E-08,mol/L,pct_error_formula,interpolation_formula
@@ -25,7 +25,7 @@ Sr,uM,ICP-MS ,68.80188679,0.1,0.1,0.1,0.1,,,0.6,69.40188679,csv,0.00001,L,1.14E-
 Li,uM,ICP-MS ,30.01650943,0.1,0.1,0.1,0.1,,,0.6,30.61650943,csv,0.00001,L,1.44E-07,mol/L,pct_error_formula,interpolation_formula
 B (boron),uM,ICP-MS ,30.01650943,0.1,0.1,0.1,0.1,,,0.6,30.61650943,csv,0.00001,L,9.25E-08,mol/L,pct_error_formula,interpolation_formula
 total carbon (TC),mM,TC/TN_analyzer,48.14534609,564486.0597,12682.45113,4604.040404,12633.48687,,,0.000298095,48.14564419,csv,0.00001,L,3.60E-07,mol N/L,pct_error_formula,interpolation_formula
-TN — total elemental nitrogen,mM N,TC/TN_analyzer,3.00E+00,1376.441125,1891.993713,694.9494949,1906.941414,,,3.85776E-05,3.00046963,csv,0.00001,L,3.60E-07,mol N/L,pct_error_formula,interpolation_formula
+TN — total elemental nitrogen,mM N,TC/TN_analyzer,1.65E+01,1376.441125,1891.993713,694.9494949,1906.941414,,,3.85776E-05,16.50044773,csv,0.00001,L,3.60E-07,mol N/L,pct_error_formula,interpolation_formula
 glycine (Gly),nM,LCMS  ,168.24,15553000.71,117314341.38,43097643.10,118259932.66,,,2.39,170.63,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
 alanine (Ala),nM,LCMS  ,38.82,17497118.19,131978633.93,48484848.48,133042424.24,,,2.69,41.51,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
 valine (Val),nM,LCMS  ,4.85,15552994.76,117314341.29,43097643.10,118259932.66,,,2.39,7.24,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
@@ -131,15 +131,15 @@ TOC (total organic carbon),uM C,TOC/DOC analyzer,645.6441894,,,,,,,0,645.6441894
 DOC (dissolved organic C),uM C,TOC/DOC analyzer,645.3460942,,,,,,,0,645.3460942,csv,0.00001,L,5.00E-05,mol C/L,pct_error_formula,interpolation_formula
 POC (particulate organic C),uM C,TOC/DOC analyzer,0.298095172,,,,,,,0,0.298095172,csv,0.00001,L,5.00E-05,mol C/L,pct_error_formula,interpolation_formula
 DIC / ΣCO2,mM,TOC/DOC analyzer,47.5,,,,,,,0,47.5,csv,0.00001,L,1.00E-06,mol/L,pct_error_formula,interpolation_formula
-C2-C4 hydrocarbons,nM,GCMS,1502,,,,,,,0,1502,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
-C2H6,nM,GCMS,1350,,,,,,,0,1350,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C2H4,nM,GCMS,10.5,,,,,,,0,10.5,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C3H8,nM,GCMS,116.5,,,,,,,0,116.5,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-C4H10,nM,GCMS,25,,,,,,,0,25,csv,0.00001,L,,,pct_error_formula,interpolation_formula
-NH4+ (ammonium),mM,IC,3,,,,,,,0,3,csv,0.00001,L,5.54E-08,mol/L,pct_error_formula,interpolation_formula
-NO2- (nitrite),uM,IC,0.00775,,,,,,,0,0.00775,csv,0.00001,L,2.17E-08,mol/L,pct_error_formula,interpolation_formula
-NO3- (nitrate),uM,IC,0.1,,,,,,,0,0.1,csv,0.00001,L,1.61E-08,mol/L,pct_error_formula,interpolation_formula
-Cl- (chloride),mM,IC,283.2782567,,,,,,,0,283.2782567,csv,0.00001,L,2.82E-08,mol/L,pct_error_formula,interpolation_formula
+C2-C4 hydrocarbons,nM,GCMS,473,,,,,,,0,473,csv,0.00001,L,1.00E-07,mol/L,pct_error_formula,interpolation_formula
+C2H6,nM,GCMS,435,,,,,,,0,435,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C2H4,nM,GCMS,2.625,,,,,,,0,2.625,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C3H8,nM,GCMS,29.125,,,,,,,0,29.125,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+C4H10,nM,GCMS,6.25,,,,,,,0,6.25,csv,0.00001,L,,,pct_error_formula,interpolation_formula
+NH4+ (ammonium),mM,IC,16.5,,,,,,,0,16.5,csv,0.00001,L,5.54E-08,mol/L,pct_error_formula,interpolation_formula
+NO2- (nitrite),uM,IC,0.00085,,,,,,,0,0.00085,csv,0.00001,L,2.17E-08,mol/L,pct_error_formula,interpolation_formula
+NO3- (nitrate),uM,IC,0.085,,,,,,,0,0.085,csv,0.00001,L,1.61E-08,mol/L,pct_error_formula,interpolation_formula
+Cl- (chloride),mM,IC,284.4877785,,,,,,,0,284.4877785,csv,0.00001,L,2.82E-08,mol/L,pct_error_formula,interpolation_formula
 ΣPO4 (orthophosphate) = H2PO4- + HPO4^2- + PO4^3-,mM,IC,3.83125,,,,,,,0,3.83125,csv,0.00001,L,1.05E-08,mol/L,pct_error_formula,interpolation_formula
 Uracil,nM,LCMS,0.133896185,5750322.356,43373986.84,15934254.79,43723595.16,,,0.882556717,1.016452902,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
 Thymine,nM,LCMS,0.048639839,802370.5613,6052184.21,2223384.39,6100966.766,,,0.123147449,0.171787287,csv,0.00001,L,1.00E-09,mol/L,pct_error_formula,interpolation_formula
